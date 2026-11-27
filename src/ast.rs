@@ -2,6 +2,7 @@ use std::fmt::{Display, Formatter, Result};
 use std::vec;
 
 use crate::lexer::Token;
+use crate::symbol_table::{Symbol, Variable, Function, Type};
 
 /*
 program     → decl_list EOF
@@ -53,7 +54,6 @@ call        → IDENT "(" expr_list ")" ;
 pub enum Node {
     Program(Vec<Declaration>),
     Declaration(Declaration),
-    Statement(Statement),
 }
 
 impl Display for Node {
@@ -68,63 +68,48 @@ impl Display for Node {
                 Ok(())
             }
             Self::Declaration(decl) => write!(f, "{}", decl),
-            Self::Statement(stmt) => write!(f, "{}", stmt),
         }
     }
 }
 
 // Create separate "top" level declarations and inside block declarations
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Declaration {
-    Function(FunctionDecl),
-    Variable(VariableDecl),
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FunctionDecl {
-    pub name: String,
-    pub block: Statement,
+    pub f: Function,
+    pub block: Stmt,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VariableType {
-    pub ident: String,
-    // depth of a type is how long the pointer chain is to get
-    // to the underlying type
-    pub depth: u64,
-    // dimensions is the array dimensions of the type (can be multiple dimensions) 
-    pub dimensions: Vec<u64>,
+pub struct TypeDecl {
+    pub t: Type,
 }
 
-impl Display for VariableType {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        write!(
-            f,
-            "VariableType [ident: {}, pointer_depth: {}, dimensions: {}]",
-            self.ident, self.depth, self.dimensions
-        )
-    }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VarDecl {
+    pub var: Variable,
+    pub value: Option<Expr>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VariableDecl {
-    pub name: String,
-    pub var_type: VariableType,
-    pub value: Option<Expression>,
+pub enum Declaration {
+    FUNCTION(FunctionDecl),
+    VAR(VarDecl),
 }
 
 impl Display for Declaration {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
-            Self::Function(func) => {
-                write!(f, "\tFUNCTION({})\n{}", func.name, func.block).unwrap();
+            Self::FUNCTION(func) => {
+                write!(f, "\tFUNCTION({})\n{}", func.f.name, func.block).unwrap();
                 Ok(())
             }
-            Self::Variable(var) => {
-                let s = format!("\tVAR({}", var.name);
-                format!("{}, {}", s, var.var_type);
-                let s = match &var.value {
+            Self::VAR(var_decl) => {
+                let s = format!("\tVAR({}", var_decl.var.name);
+                format!("{}, {}", s, var_decl.var.var_type);
+                let s = match &var_decl.value {
                     Some(v) => format!("{}, {})", s, v),
                     None => format!("{}, None)", s),
                 };
@@ -135,41 +120,41 @@ impl Display for Declaration {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Statement {
-    ForStatement(For),
-    IfStatement(If),
-    ReturnStatement(Expression),
-    ExpressionStatement(Expression),
-    VariableDeclaration(VariableDecl),
-    BlockStatement(BlockStmt),
+pub enum Stmt {
+    FOR(For),
+    IF(If),
+    RETURN(Expr),
+    EXPR(Expr),
+    VAR(VarDecl),
+    BLOCK(Block),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BlockStmt {
-    pub stmts: Vec<Statement>,
+pub struct Block {
+    pub stmts: Vec<Stmt>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct For {
-    pub pre: Option<Box<Node>>,
-    pub cond: Expression,
-    pub post: Option<Box<Expression>>,
-    pub block: Box<Statement>,
+    pub pre: Option<Box<Stmt>>,
+    pub cond: Expr,
+    pub post: Option<Box<Expr>>,
+    pub block: Box<Stmt>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct If {
-    pub cond: Expression,
-    pub consequent: Box<Statement>,
-    pub alternate: Option<Box<Statement>>,
+    pub cond: Expr,
+    pub consequent: Box<Stmt>,
+    pub alternate: Option<Box<Stmt>>,
 }
 
-impl Display for Statement {
+impl Display for Stmt {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
-            Self::ReturnStatement(expr) => write!(f, "\tRETURN({})", expr),
-            Self::ExpressionStatement(expr) => write!(f, "\tEXPR({})", expr),
-            Self::ForStatement(for_stmt) => {
+            Self::RETURN(expr) => write!(f, "\tRETURN({})", expr),
+            Self::EXPR(expr) => write!(f, "\tEXPR({})", expr),
+            Self::FOR(for_stmt) => {
                 let mut s = String::from("\tFOR(");
                 if let Some(pre) = &for_stmt.pre {
                     s = format!("{}PRE: {},", s, pre);
@@ -181,23 +166,23 @@ impl Display for Statement {
                 write!(f, "{})\n{}", s, for_stmt.block);
                 Ok(())
             }
-            Self::VariableDeclaration(var) => {
-                let mut s = format!("\tVAR({}", var.name);
-                s = format!("{}, {}", s, var.var_type);
-                s = match &var.value {
+            Self::VAR(var_decl) => {
+                let mut s = format!("\tVAR({}", var_decl.var.name);
+                s = format!("{}, {}", s, var_decl.var.var_type);
+                s = match &var_decl.value {
                     Some(v) => format!("{}, {})", s, v),
                     None => format!("{}, None)", s),
                 };
                 write!(f, "{}", s)
             }
-            Self::IfStatement(if_stmt) => {
+            Self::IF(if_stmt) => {
                 write!(f, "\tIF({})\n{}", if_stmt.cond, if_stmt.consequent);
                 if let Some(alternate) = &if_stmt.alternate {
                     write!(f, "\n\t\tELSE\n{}", alternate);
                 }
                 Ok(())
             }
-            Self::BlockStatement(block) => {
+            Self::BLOCK(block) => {
                 write!(f, "\tBLOCK").unwrap();
                 block
                     .stmts
@@ -211,43 +196,51 @@ impl Display for Statement {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PrefixExpression {
+pub struct Prefix {
     pub op: Token,
-    pub operand: Box<Expression>,
+    pub operand: Box<Expr>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InfixExpression {
+pub struct Infix {
     pub op: Token,
-    pub left: Box<Expression>,
-    pub right: Box<Expression>,
+    pub left: Box<Expr>,
+    pub right: Box<Expr>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CallExpression {
+pub struct Call {
     pub func: String,
-    pub args: Vec<Expression>,
+    pub args: Vec<Expr>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Expression {
-    Identifier(String),
-    Number(u64),
-    Bool(bool),
-    Prefix(PrefixExpression),
-    Infix(InfixExpression),
-    Call(CallExpression),
+pub struct Ident {
+    // id for looking up identifier after it has been resolved
+    // name of identifier
+    pub lexeme: String,
+    pub sym: Option<Symbol>,
 }
 
-impl Display for Expression {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Expr {
+    IDENT(Ident),
+    CONSTANT(u64),
+    BOOL(bool),
+    PREFIX(Prefix),
+    INFIX(Infix),
+    CALL(Call),
+}
+
+impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
-            Self::Identifier(ident) => write!(f, "{}", ident),
-            Self::Number(num) => write!(f, "{}", num),
-            Self::Bool(b) => write!(f, "{}", b),
-            Self::Prefix(prefix) => write!(f, "({}, {})", prefix.op, prefix.operand),
-            Self::Infix(infix) => write!(f, "({}, {}, {})", infix.op, infix.left, infix.right),
-            Self::Call(call) => {
+            Self::IDENT(ident) => write!(f, "{}", ident.lexeme),
+            Self::CONSTANT(num) => write!(f, "{}", num),
+            Self::BOOL(b) => write!(f, "{}", b),
+            Self::PREFIX(prefix) => write!(f, "PrefixExpr({}, {})", prefix.op, prefix.operand),
+            Self::INFIX(infix) => write!(f, "InfixExpr({}, {}, {})", infix.op, infix.left, infix.right),
+            Self::CALL(call) => {
                 write!(f, "CALL {}(", call.func).unwrap();
                 call.args
                     .iter()

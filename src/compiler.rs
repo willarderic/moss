@@ -7,7 +7,7 @@ use strum::IntoEnumIterator;
 
 use crate::ast::*;
 use crate::lexer::Token;
-use crate::symbol_table::{SymbolTable, TypeInfo, VariableInfo, ValueId, BlockId};
+use crate::symbol_table::{SymbolTable, TypeSym, VarSym, ValueId, BlockId};
 
 /*
  * SSA generation is going to be implemented based on https://dl.acm.org/doi/pdf/10.1145/197320.197331
@@ -318,7 +318,7 @@ impl Compiler {
         for builtin_type in BuiltInTypes::iter() {
             self.global_scope().define_type(
                 &format!("{}", builtin_type),
-                TypeInfo {
+                TypeSym {
                     size: builtin_type_size(builtin_type),
                 },
             );
@@ -334,7 +334,7 @@ impl Compiler {
     }
 
     // TODO: will types only exist in the global scope? Is this function required?
-    fn get_type_all_scopes(&self, ident: &str) -> Option<&TypeInfo> {
+    fn get_type_all_scopes(&self, ident: &str) -> Option<&TypeSym> {
         for scope in self.scopes.iter().rev() {
             if let Some(type_info) = scope.get_type(ident) {
                 return Some(type_info);
@@ -343,7 +343,7 @@ impl Compiler {
         None
     }
 
-    fn get_var_all_scopes(&self, ident: &str) -> Option<&VariableInfo> {
+    fn get_var_all_scopes(&self, ident: &str) -> Option<&VarSym> {
         for scope in self.scopes.iter().rev() {
             if let Some(var_info) = scope.get_variable(ident) {
                 return Some(var_info);
@@ -352,7 +352,7 @@ impl Compiler {
         None
     }
 
-    pub fn update_variable(&mut self, ident: &str, var_info: VariableInfo) {
+    pub fn update_variable(&mut self, ident: &str, var_info: VarSym) {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(_) = scope.get_variable(ident) {
                 scope.define_variable(ident, var_info);
@@ -385,32 +385,32 @@ impl Compiler {
         self.fns.clone()
     }
 
-    fn gen_block_stmt_no_scope(&mut self, f: &mut Function, block: &BlockStmt) {
+    fn gen_block_stmt_no_scope(&mut self, f: &mut Function, block: &Block) {
         block
             .stmts
             .iter()
             .for_each(|stmt| self.gen_stmt(f, &stmt));
     }
 
-    fn gen_block_stmt(&mut self, f: &mut Function, block: &BlockStmt) {
+    fn gen_block_stmt(&mut self, f: &mut Function, block: &Block) {
         self.scopes.push(SymbolTable::new());
         let code = self.gen_block_stmt_no_scope(f, block);
         self.scopes.pop();
     }
 
-    fn gen_stmt(&mut self, f: &mut Function, stmt: &Statement) {
+    fn gen_stmt(&mut self, f: &mut Function, stmt: &Stmt) {
         match stmt {
-            Statement::VariableDeclaration(var) => self.gen_var_decl(f, var),
-            Statement::ExpressionStatement(expr) => self.gen_expr(f, expr),
-            Statement::IfStatement(if_stmt) => self.gen_if_stmt(if_stmt),
-            Statement::ReturnStatement(expr) => self.gen_ret_stmt(expr),
-            Statement::BlockStatement(block) => self.gen_block_stmt(f, block),
-            Statement::ForStatement(for_stmt) => self.gen_for_stmt(for_stmt),
+            Stmt::VarDecl(var) => self.gen_var_decl(f, var),
+            Stmt::ExprStmt(expr) => self.gen_expr(f, expr),
+            Stmt::IfStmt(if_stmt) => self.gen_if_stmt(if_stmt),
+            Stmt::ReturnStmt(expr) => self.gen_ret_stmt(expr),
+            Stmt::BlockStmt(block) => self.gen_block_stmt(f, block),
+            Stmt::ForStmt(for_stmt) => self.gen_for_stmt(for_stmt),
             _ => panic!("cannot generate ssa for statement"),
         };
     }
 
-    fn gen_var_decl(&mut self, f: &mut Function, var: &VariableDecl) {
+    fn gen_var_decl(&mut self, f: &mut Function, var: &Variable) {
         let expr_info: ExprInfo;
         if let Some(expr) = var.value.clone() {
             // if we are declaring and assigning the variable to a value
@@ -428,9 +428,9 @@ impl Compiler {
             // how much pointer indirection it is. maybe vector of array dimensions to say 
             // what the array is.
             let var_type = VariableType {
-                ident: BuiltInTypes::U64.to_string(),
+                type_name: BuiltInTypes::U64.to_string(),
                 depth: 0,
-                dimensions: Vec::new(),
+                dims: Vec::new(),
             };
 
             expr_info = ExprInfo {
@@ -440,10 +440,10 @@ impl Compiler {
             }
         }
         // Check if the type we are declaring the variable as exists
-        self.get_type_all_scopes(&var.var_type.ident)
+        self.get_type_all_scopes(&var.var_type.type_name)
             .expect(&format!(
                 "cannot declare variable as {}: type does not exit",
-                var.var_type.ident
+                var.var_type.type_name
             ));
 
         if let Some(_) = self.scope().get_variable(&var.name) {
@@ -452,7 +452,7 @@ impl Compiler {
 
         self.scope().define_variable(
             &var.name,
-            VariableInfo {
+            VarSym {
                 // The value of the variable is the last value in the expression
                 id: expr_info.end,
                 var_type: var.var_type.clone(),
@@ -464,7 +464,7 @@ impl Compiler {
         let mut code = Vec::new();
         let mut expr_info = self.gen_expr(&if_stmt.cond);
 
-        if expr_info.var_type.ident != "bool" {
+        if expr_info.var_type.type_name != "bool" {
             panic!("if statement condition does not evaluate to boolean");
         }
         // conditional jump to consequent code, otherwise fallthrough
@@ -510,7 +510,7 @@ impl Compiler {
         code.append(&mut consequent_code);
     }
 
-    fn gen_ret_stmt(&mut self, expr: &Expression) -> Vec<Value> {
+    fn gen_ret_stmt(&mut self, expr: &Expr) -> Vec<Value> {
         let mut code = Vec::new();
         let mut expr_info = self.gen_expr(expr);
         code.append(&mut expr_info.code);
@@ -545,7 +545,7 @@ impl Compiler {
                     _ => panic!("expected variable declaration in for"),
                 },
                 Node::Statement(stmt) => match stmt {
-                    Statement::ExpressionStatement(expr) => {
+                    Stmt::ExprStmt(expr) => {
                         pre_code.append(&mut self.gen_expr(&expr).code)
                     }
                     _ => panic!("expected expression statement in for"),
@@ -563,7 +563,7 @@ impl Compiler {
         };
 
         let mut loop_body = match *for_stmt.block.clone() {
-            Statement::BlockStatement(block) => self.gen_block_stmt(&block),
+            Stmt::BlockStmt(block) => self.gen_block_stmt(&block),
             _ => panic!("expected a block statement for for loop body"),
         };
 
@@ -592,19 +592,19 @@ impl Compiler {
         code
     }
 
-    fn gen_expr(&mut self, f: &mut Function, expr: &Expression) -> ExprInfo {
+    fn gen_expr(&mut self, f: &mut Function, expr: &Expr) -> ExprInfo {
         let mut code = Vec::new();
         let var_type: VariableType;
         match expr {
-            Expression::Identifier(ident) => {
-                let var_info = self.get_var_all_scopes(ident).unwrap();
+            Expr::Identifier(ident) => {
+                let var_info = self.get_var_all_scopes(&ident.name).unwrap();
                 ExprInfo {
                     end: var_info.id,
                     code,
                     var_type: var_info.var_type.clone(),
                 }
             }
-            Expression::Number(n) => {
+            Expr::Number(n) => {
                 let val = Value {
                     id: self.id_store.get_val(),
                     op: Op::CONST,
@@ -613,7 +613,7 @@ impl Compiler {
                 };
                 code.push(val);
                 var_type = VariableType {
-                    ident: String::from("u64"),
+                    type_name: String::from("u64"),
                     pointer: false,
                     array: false,
                     array_size: 0,
@@ -624,13 +624,13 @@ impl Compiler {
                     var_type,
                 }
             }
-            Expression::Prefix(prefix) => self.gen_prefix_expr(prefix),
-            Expression::Infix(infix) => self.gen_infix_expr(infix),
+            Expr::Prefix(prefix) => self.gen_prefix_expr(prefix),
+            Expr::Infix(infix) => self.gen_infix_expr(infix),
             _ => panic!("not a valid expression for gen"),
         }
     }
 
-    fn gen_prefix_expr(&mut self, prefix: &PrefixExpression) -> ExprInfo {
+    fn gen_prefix_expr(&mut self, prefix: &PrefixExpr) -> ExprInfo {
         let mut code = Vec::new();
         match prefix.op {
             Token::DASH => {
@@ -653,11 +653,11 @@ impl Compiler {
         }
     }
 
-    fn gen_infix_expr(&mut self, infix: &InfixExpression) -> ExprInfo {
+    fn gen_infix_expr(&mut self, infix: &InfixExpr) -> ExprInfo {
         let mut code = Vec::new();
         let mut expr_info_left = self.gen_expr(&infix.left);
         let mut expr_info_right = self.gen_expr(&infix.right);
-        if expr_info_left.var_type.ident != expr_info_right.var_type.ident {
+        if expr_info_left.var_type.type_name != expr_info_right.var_type.type_name {
             panic!("type mismatch for {}", infix.op);
         }
         let op = match infix.op {
@@ -666,7 +666,7 @@ impl Compiler {
                 // check that an ident is on the left side
                 // check that the types on both sides match
                 let expr = *infix.left.clone();
-                if let Expression::Identifier(ident) = expr {
+                if let Expr::Identifier(ident) = expr {
                     // check that the variable is defined
                     let mut var_info = self
                         .get_var_all_scopes(&ident)
@@ -699,11 +699,11 @@ impl Compiler {
             _ => panic!("not a valid binary operator"),
         };
         // ensure the types of each side of the binop are compatible with the op
-        if !valid_binop_and_type(&op, &expr_info_left.var_type.ident) {
+        if !valid_binop_and_type(&op, &expr_info_left.var_type.type_name) {
             // let err = format!("left expr type {} not compatible with {}", expr_info_left.var_type.ident, op.to_string());
             panic!("op and type mismatch for left expr");
         }
-        if !valid_binop_and_type(&op, &expr_info_right.var_type.ident) {
+        if !valid_binop_and_type(&op, &expr_info_right.var_type.type_name) {
             // let err = format!("left expr type {} not compatible with {}", expr_info_left.var_type.ident, op.to_string());
             panic!("op and type mismatch for right expr");
         }
@@ -712,7 +712,7 @@ impl Compiler {
         let var_type = match &op {
             Op::ADD | Op::MULT | Op::SUB | Op::DIV => expr_info_left.var_type,
             Op::LT | Op::GT | Op::LEQ | Op::GEQ | Op::EQ | Op::NEQ => VariableType {
-                ident: String::from("bool"),
+                type_name: String::from("bool"),
                 pointer: false,
                 array: false,
                 array_size: 0,

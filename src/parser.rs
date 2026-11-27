@@ -1,8 +1,9 @@
 use crate::ast::{
-    CallExpression, Declaration, Expression, For, FunctionDecl, If, InfixExpression, Node,
-    PrefixExpression, Statement, VariableDecl, VariableType, BlockStmt
+    Block, Call, Declaration, Expr, For, FunctionDecl, Ident, If, Infix, Node, Prefix, Stmt,
+    VarDecl,
 };
 use crate::lexer::Token;
+use crate::symbol_table::{Function, SymbolTable, Type, Variable, VariableType};
 
 #[derive(PartialOrd, Ord, PartialEq, Eq)]
 enum Precedence {
@@ -28,7 +29,9 @@ fn get_infix_precedence(tok: &Token) -> Precedence {
         Token::ASSIGN => Precedence::ASSIGN,
         Token::PLUS | Token::DASH => Precedence::SUM,
         Token::ASTERISK | Token::SLASH => Precedence::PRODUCT,
-        Token::LT | Token::LEQ | Token::GT | Token::GEQ | Token::EQ | Token::NEQ => Precedence::CONDITIONAL,
+        Token::LT | Token::LEQ | Token::GT | Token::GEQ | Token::EQ | Token::NEQ => {
+            Precedence::CONDITIONAL
+        }
         Token::LPAREN => Precedence::CALL,
         _ => Precedence::NONE,
     }
@@ -97,8 +100,12 @@ impl Parser {
         self.consume(Token::RPAREN);
 
         let block = self.parse_block_statement();
-
-        Declaration::Function(FunctionDecl { name, block })
+        let f = Function {
+            name: name,
+            params: Vec::new(),
+            results: Vec::new(),
+        };
+        Declaration::FUNCTION(FunctionDecl { f, block })
     }
 
     fn parse_var_decl(&mut self) -> Declaration {
@@ -109,18 +116,28 @@ impl Parser {
             _ => panic!("Expected identifier, got {}", self.curr_token),
         };
         self.advance();
-        let typ = self.parse_var_type();
+        let var_type = self.parse_var_type();
 
         let var = match self.curr_token {
             Token::ASSIGN => {
                 self.consume(Token::ASSIGN);
                 let value = Some(self.parse_expr(Precedence::NONE));
-                Declaration::Variable(VariableDecl { name, var_type: typ, value })
+                let var = Variable {
+                    id: 0,
+                    name: name,
+                    var_type: var_type,
+                };
+                Declaration::VAR(VarDecl { var, value })
             }
             Token::SEMICOLON => {
-                Declaration::Variable(VariableDecl {
-                    name,
-                    var_type: typ,
+                let var = Variable {
+                    id: 0,
+                    name: name,
+                    var_type: var_type,
+                };
+
+                Declaration::VAR(VarDecl {
+                    var: var,
                     value: None,
                 })
             }
@@ -137,28 +154,29 @@ impl Parser {
     }
 
     fn parse_var_type(&mut self) -> VariableType {
-        let mut pointer = false;
-        let mut array = false;
-        let mut array_size = 0;
-        match self.curr_token {
-            Token::ASTERISK => {
-                pointer = true;
-                self.consume(Token::ASTERISK);
-            }
-            Token::LBRACKET => {
-                array = true;
-                self.consume(Token::LBRACKET);
-                array_size = match self.curr_token {
-                    Token::NUMBER(n) => n,
-                    _ => panic!("expecting size of array"),
-                };
-                self.advance();
-                self.consume(Token::RBRACKET);
-            }
-            _ => (),
-        };
+        let mut dims = Vec::new();
+        let mut depth = 0;
+        while !matches!(self.curr_token, Token::IDENTIFIER(_)) {
+            match self.curr_token {
+                Token::ASTERISK => {
+                    depth += 1;
+                    self.consume(Token::ASTERISK);
+                }
+                Token::LBRACKET => {
+                    self.consume(Token::LBRACKET);
+                    let dim = match self.curr_token {
+                        Token::NUMBER(n) => n,
+                        _ => panic!("expecting size of array"),
+                    };
+                    dims.push(dim);
+                    self.advance();
+                    self.consume(Token::RBRACKET);
+                }
+                _ => (),
+            };
+        }
 
-        let t = match &self.curr_token {
+        let type_name = match &self.curr_token {
             Token::IDENTIFIER(ident) => String::from(ident),
             _ => {
                 panic!("expecting variable type");
@@ -170,31 +188,30 @@ impl Parser {
         };
         self.advance();
         VariableType {
-            ident: t,
-            pointer,
-            array,
-            array_size,
+            type_name,
+            depth,
+            dims,
         }
     }
 
-    fn parse_block_statement(&mut self) -> Statement {
+    fn parse_block_statement(&mut self) -> Stmt {
         self.consume(Token::LBRACE);
-        let mut stmts: Vec<Statement> = Vec::new();
+        let mut stmts: Vec<Stmt> = Vec::new();
         while self.curr_token != Token::RBRACE {
             stmts.push(self.parse_statement());
         }
         self.consume(Token::RBRACE);
 
-        Statement::BlockStatement(BlockStmt { stmts })
+        Stmt::BLOCK(Block { stmts })
     }
 
-    fn parse_statement(&mut self) -> Statement {
+    fn parse_statement(&mut self) -> Stmt {
         match self.curr_token {
             Token::RETURN => self.parse_return_statement(),
             Token::FOR => self.parse_for_statement(),
             Token::IF => self.parse_if_statement(),
             Token::VAR => match self.parse_var_decl_with_semicolon() {
-                Declaration::Variable(var) => Statement::VariableDeclaration(var),
+                Declaration::VAR(var) => Stmt::VAR(var),
                 _ => panic!("Expected variable declaration"),
             },
             Token::LBRACE => self.parse_block_statement(),
@@ -202,11 +219,11 @@ impl Parser {
         }
     }
 
-    fn parse_if_statement(&mut self) -> Statement {
+    fn parse_if_statement(&mut self) -> Stmt {
         self.consume(Token::IF);
         let cond = self.parse_expr(Precedence::NONE);
         let consequent = Box::new(self.parse_block_statement());
-        let mut alternate: Option<Box<Statement>> = None;
+        let mut alternate: Option<Box<Stmt>> = None;
         if self.curr_token == Token::ELSE {
             self.consume(Token::ELSE);
             if self.curr_token == Token::IF || self.curr_token == Token::LBRACE {
@@ -214,28 +231,35 @@ impl Parser {
             }
         }
 
-        return Statement::IfStatement(If { cond, consequent, alternate });
+        return Stmt::IF(If {
+            cond,
+            consequent,
+            alternate,
+        });
     }
 
-    fn parse_for_statement(&mut self) -> Statement {
+    fn parse_for_statement(&mut self) -> Stmt {
         self.consume(Token::FOR);
         // CHECK IF WE HAVE A VARIABLE DECLARATION BEFORE PARSING AN EXPRESSION
-        let node: Node;
+        let stmt: Stmt;
         if self.curr_token == Token::VAR {
-            node = Node::Declaration(self.parse_var_decl());
+            stmt = match self.parse_var_decl() {
+                Declaration::VAR(var) => Stmt::VAR(var),
+                _ => panic!("expecting variable declaration!"),
+            }
         } else {
-            node = Node::Statement(Statement::ExpressionStatement(self.parse_expr(Precedence::NONE)));
+            stmt = Stmt::EXPR(self.parse_expr(Precedence::NONE));
         }
 
         match self.curr_token {
             Token::SEMICOLON => {
-                let pre = Some(Box::new(node));
+                let pre = Some(Box::new(stmt));
                 self.consume(Token::SEMICOLON);
                 let cond = self.parse_expr(Precedence::NONE);
                 self.consume(Token::SEMICOLON);
                 let post = Some(Box::new(self.parse_expr(Precedence::NONE)));
                 let block = Box::new(self.parse_block_statement());
-                return Statement::ForStatement(For {
+                return Stmt::FOR(For {
                     pre,
                     cond,
                     post,
@@ -243,15 +267,12 @@ impl Parser {
                 });
             }
             Token::LBRACE => {
-                let cond = match node {
-                    Node::Statement(stmt) => match stmt {
-                        Statement::ExpressionStatement(expr) => expr,
-                        _ => panic!("for condition must be an expression"),
-                    }
+                let cond = match stmt {
+                    Stmt::EXPR(expr) => expr,
                     _ => panic!("for condition must be an expression"),
                 };
                 let block = Box::new(self.parse_block_statement());
-                return Statement::ForStatement(For {
+                return Stmt::FOR(For {
                     pre: None,
                     cond,
                     post: None,
@@ -265,25 +286,27 @@ impl Parser {
         }
     }
 
-    fn parse_return_statement(&mut self) -> Statement {
+    fn parse_return_statement(&mut self) -> Stmt {
         self.consume(Token::RETURN);
         let expr = self.parse_expr(Precedence::NONE);
         self.consume(Token::SEMICOLON);
-        Statement::ReturnStatement(expr)
+        Stmt::RETURN(expr)
     }
 
-    fn parse_expr_statement(&mut self) -> Statement {
+    fn parse_expr_statement(&mut self) -> Stmt {
         let expr = self.parse_expr(Precedence::NONE);
         self.consume(Token::SEMICOLON);
-        Statement::ExpressionStatement(expr)
+        Stmt::EXPR(expr)
     }
 
-    fn parse_expr(&mut self, precedence: Precedence) -> Expression {
+    fn parse_expr(&mut self, precedence: Precedence) -> Expr {
         let mut left = match self.curr_token {
             Token::IDENTIFIER(_) => self.parse_ident_expr(),
             Token::NUMBER(_) => self.parse_num_expr(),
             Token::TRUE | Token::FALSE => self.parse_bool_expr(),
-            Token::DASH | Token::TILDE | Token::BANG | Token::ASTERISK | Token::AMPERSAND => self.parse_prefix_expr(),
+            Token::DASH | Token::TILDE | Token::BANG | Token::ASTERISK | Token::AMPERSAND => {
+                self.parse_prefix_expr()
+            }
             _ => panic!("Expected prefix expression, got {}", self.curr_token),
         };
         while self.curr_token != Token::SEMICOLON
@@ -309,7 +332,7 @@ impl Parser {
         left
     }
 
-    fn parse_ident_expr(&mut self) -> Expression {
+    fn parse_ident_expr(&mut self) -> Expr {
         let ident = match &self.curr_token {
             Token::IDENTIFIER(s) => s.clone(),
             _ => panic!("Expected ident, got {}", self.curr_token),
@@ -317,20 +340,20 @@ impl Parser {
 
         self.advance();
 
-        Expression::Identifier(ident)
+        Expr::IDENT(Ident { lexeme: ident, sym: None })
     }
 
-    fn parse_num_expr(&mut self) -> Expression {
+    fn parse_num_expr(&mut self) -> Expr {
         let num = match self.curr_token {
             Token::NUMBER(x) => x,
             _ => panic!("Expected number but got {}", self.curr_token),
         };
         self.advance();
 
-        Expression::Number(num)
+        Expr::CONSTANT(num)
     }
 
-    fn parse_bool_expr(&mut self) -> Expression {
+    fn parse_bool_expr(&mut self) -> Expr {
         let b = match self.curr_token {
             Token::TRUE => true,
             Token::FALSE => false,
@@ -338,10 +361,10 @@ impl Parser {
         };
         self.advance();
 
-        Expression::Bool(b)
+        Expr::BOOL(b)
     }
 
-    fn parse_prefix_expr(&mut self) -> Expression {
+    fn parse_prefix_expr(&mut self) -> Expr {
         let op = match self.curr_token {
             Token::DASH | Token::TILDE | Token::BANG | Token::ASTERISK | Token::AMPERSAND => {
                 self.curr_token.clone()
@@ -351,10 +374,10 @@ impl Parser {
         self.advance();
         let operand = Box::new(self.parse_expr(Precedence::PREFIX));
 
-        Expression::Prefix(PrefixExpression { op, operand })
+        Expr::PREFIX(Prefix { op, operand })
     }
 
-    fn parse_infix_expr(&mut self, left: Expression) -> Expression {
+    fn parse_infix_expr(&mut self, left: Expr) -> Expr {
         match self.curr_token {
             Token::ASSIGN
             | Token::PLUS
@@ -371,7 +394,7 @@ impl Parser {
                 self.advance();
                 let right = self.parse_expr(get_infix_precedence(&op));
 
-                Expression::Infix(InfixExpression {
+                Expr::INFIX(Infix {
                     op,
                     left: Box::new(left),
                     right: Box::new(right),
@@ -379,14 +402,14 @@ impl Parser {
             }
             Token::LPAREN => {
                 let name = match left {
-                    Expression::Identifier(ident) => ident.clone(),
+                    Expr::IDENT(ident) => ident.lexeme.clone(),
                     _ => panic!("Expected ident for function call, got {}", left),
                 };
                 self.consume(Token::LPAREN);
                 // parse expr_list here
                 self.consume(Token::RPAREN);
 
-                Expression::Call(CallExpression {
+                Expr::CALL(Call {
                     func: name,
                     args: Vec::new(),
                 })

@@ -2,14 +2,14 @@ mod ast;
 mod lexer;
 mod parser;
 mod symbol_table;
-mod compiler;
+mod resolver;
 
 use std::env;
 use std::fs;
 
 use crate::lexer::lex;
 use crate::parser::Parser;
-use crate::compiler::Compiler;
+use crate::resolver::Resolver;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -27,13 +27,11 @@ fn main() {
     println!("------------ Lexer Output ------------");
     tokens.iter().for_each(|tok| println!("\t{}", tok));
     let mut parser = Parser::new(tokens);
-    let program = parser.parse();
+    let mut ast = parser.parse();
     println!("------------ Parser Output ------------");
-    println!("{}", program);
-
-   let mut Compiler = Compiler::new(); 
-   let _ = compiler.gen_ssa(&program);
-   println!("------------ Compiler Output ------------");
-   println!("{}", compiler);
-
+    println!("{}", ast);
+    let mut resolver = Resolver::new();
+    resolver.resolve(&mut ast);
+    println!("------------ Resolv Output ------------");
+    println!("{}", ast);
 }
