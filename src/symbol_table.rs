@@ -8,50 +8,54 @@ pub type ValueId = u64;
 pub type SymbolId = u64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VariableType {
-    pub type_name: String,
-    // depth of a type is how long the pointer chain is to get
-    // to the underlying type
-    pub depth: u64,
-    // dimensions is the array dimensions of the type (can be multiple dimensions)
-    pub dims: Vec<u64>,
-}
-
-impl Display for VariableType {
-fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let _ = write!(
-            f,
-            "VariableType [ident: {}, pointer_depth: {}, dimensions: ",
-            self.type_name, self.depth
-        );
-        self.dims.iter().for_each(|dim| {
-            let _ = write!(f, "[{}]", dim);
-        });
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Variable {
     // id populated by name resolution pass and is none after parsing
     pub id: Cell<Option<u64>>,
     pub name: String,
-    pub var_type: VariableType,
+    pub global: bool,
+    pub type_name: String,
+    pub var_type: Option<Rc<Type>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Function {
     pub id: Cell<Option<u64>>,
     pub name: String,
-    pub params: Vec<VariableType>,
-    pub results: Vec<VariableType>,
+    pub params: Vec<Type>,
+    pub results: Vec<Type>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Type {
     pub name: String,
+    // depth of a type is how long the pointer chain is to get
+    // to the underlying type
+    pub depth: u64,
+    // dimensions is the array dimensions of the type (can be multiple dimensions)
+    pub dims: Vec<u64>,
+    // the size in bytes of the type
     pub size: u64,
 }
+
+impl Display for Type {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        write!(
+            f,
+            "VarType<ident: {}, depth: {}, dims: ",
+            self.name, self.depth
+        )?;
+        if self.dims.is_empty() {
+            write!(f, "0")?;
+        } else {
+            for dim in &self.dims {
+                write!(f, "[{}]", dim)?;
+            }
+        }
+        write!(f, ", {}", self.size)?;
+        write!(f, ">")
+    }
+}
+
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Symbol {
@@ -88,10 +92,10 @@ impl SymbolTable {
         }
     }
     
-    pub fn define_type(&mut self, ident: &str, t: Rc<Type>) {
-        match self.table.get(ident) {
-            Some(_) => panic!("Redefinition of symbol {}", ident),
-            None => self.table.insert(String::from(ident), Symbol::TYPE(t)),
+    pub fn define_type(&mut self, t: Rc<Type>) {
+        match self.table.get(&t.name) {
+            Some(_) => panic!("Redefinition of symbol {}", t.name),
+            None => self.table.insert(String::from(&t.name), Symbol::TYPE(t)),
         };
     }
 
@@ -133,7 +137,7 @@ impl Display for SymbolTable {
                         Some(id) => format!("{}", id),
                         None => String::from("None"),
                     };
-                    write!(f, "name: [{} | id: {} | {}]\n", key, s, var_info.var_type).unwrap()
+                    write!(f, "name: [{} | id: {} | {}]\n", key, s, var_info.var_type.unwrap()).unwrap()
                 },
                 Symbol::TYPE(type_info) => write!(f, "[type: {} | size: {}]\n", key, type_info.size).unwrap(),
                 Symbol::FUNCTION(fn_sym) => write!(f, "[name: {}]", fn_sym.name).unwrap(),

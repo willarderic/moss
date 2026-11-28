@@ -1,5 +1,74 @@
+use std::rc::Rc;
+
 use crate::ast::*;
-use crate::symbol_table::{SymbolTable, Symbol};
+use crate::symbol_table::{SymbolTable, Symbol, Variable, Type};
+
+use std::str::FromStr;
+use strum::IntoEnumIterator;
+
+#[derive(
+    Clone,
+    Debug,
+    Eq,
+    PartialEq,
+    strum_macros::Display,
+    strum_macros::EnumIter,
+    strum_macros::EnumString,
+)]
+enum BuiltInTypes {
+    // integer types
+    U8,
+    U16,
+    U32,
+    U64,
+    I8,
+    I16,
+    I32,
+    I64,
+    Char,
+    // Boolean
+    Bool,
+}
+
+fn builtin_type_size(builtin_type: BuiltInTypes) -> u64 {
+    match builtin_type {
+        BuiltInTypes::U8 | BuiltInTypes::I8 | BuiltInTypes::Char | BuiltInTypes::Bool => 1,
+        BuiltInTypes::U16 | BuiltInTypes::I16 => 2,
+        BuiltInTypes::U32 | BuiltInTypes::I32 => 4,
+        BuiltInTypes::U64 | BuiltInTypes::I64 => 8,
+    }
+}
+
+fn is_numeric_type(type_name: &str) -> bool {
+    let builtin_type = match BuiltInTypes::from_str(type_name) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    match builtin_type {
+        BuiltInTypes::U8
+        | BuiltInTypes::I8
+        | BuiltInTypes::Char
+        | BuiltInTypes::U16
+        | BuiltInTypes::I16
+        | BuiltInTypes::U32
+        | BuiltInTypes::I32
+        | BuiltInTypes::U64
+        | BuiltInTypes::I64 => true,
+        _ => false,
+    }
+}
+
+fn is_bool_type(type_name: &str) -> bool {
+    let builtin_type = match BuiltInTypes::from_str(type_name) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    match builtin_type {
+        BuiltInTypes::Bool => true,
+        _ => false,
+    }
+}
+
 
 pub struct Resolver {
     next_sym_id: u64,
@@ -20,15 +89,28 @@ impl Resolver {
         sym_id
     }
 
+    fn add_builtins(&mut self) {
+        for builtin_type in BuiltInTypes::iter() {
+            self.scopes.first_mut().unwrap().define_type(Rc::new(
+                Type {
+                    name: format!("{}", builtin_type), 
+                    depth: 0,
+                    dims: Vec::new(),
+                    size: builtin_type_size(builtin_type),
+                }),
+            );
+        }
+    }
+
     fn scope(&mut self) -> &mut SymbolTable {
         self.scopes.last_mut().unwrap()
     }
 
-    fn check_scopes(&mut self, var_name: &str) -> bool {
+    fn search_scopes(&mut self, var_name: &str) -> Option<Rc<Variable>> {
         self.scopes
             .iter()
             .rev()
-            .any(|scope| scope.get_variable(var_name).is_some())
+            .find(|scope| scope.get_variable(var_name).is_some())?.get_variable(var_name)
     }
 
     fn forward_declare(&mut self, ast: &mut Node) {
@@ -108,10 +190,11 @@ impl Resolver {
     fn resolve_expr(&mut self, expr: &mut Expr) {
         match expr {
             Expr::IDENT(ident) => {
+                println!("SymbolTable: {}", self.scope());
                 // Try to resolve the variable. If it exists, assign the id
                 // to the variable that will be used to look it up during SSA
                 // construction
-                let result = self.scope().get_variable(&ident.lexeme);
+                let result = self.search_scopes(&ident.lexeme);
                 match result {
                     Some(var) => ident.sym = Some(Symbol::VARIABLE(var.clone())),
                     None => panic!("undefined variable!!"),

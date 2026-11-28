@@ -4,6 +4,36 @@ use std::rc::Rc;
 use crate::lexer::Token;
 use crate::symbol_table::{Symbol, Variable, Function, Type};
 
+const INDENT: &str = "  ";
+
+fn write_indent(f: &mut Formatter<'_>, depth: usize) -> Result {
+    write!(f, "{}", INDENT.repeat(depth))
+}
+
+fn fmt_symbol(sym: &Symbol, f: &mut Formatter<'_>) -> Result {
+    match sym {
+        Symbol::VARIABLE(var) => {
+            let id = var.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
+            write!(f, "var${} {}", id, var.var_type)
+        }
+        Symbol::FUNCTION(func) => {
+            let id = func.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
+            write!(f, "fn${} {}", id, func.name)
+        }
+        Symbol::TYPE(t) => write!(f, "type {} (size {})", t.name, t.size),
+    }
+}
+
+fn fmt_var_decl(var_decl: &VarDecl, f: &mut Formatter<'_>, depth: usize) -> Result {
+    write_indent(f, depth)?;
+    let id = var_decl.var.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
+    write!(f, "Var {} ${}: {}", var_decl.var.name, id, var_decl.var.var_type)?;
+    if let Some(value) = &var_decl.value {
+        write!(f, " = {}", value)?;
+    }
+    writeln!(f)
+}
+
 /*
 program     → decl_list EOF
 decl       → fn_decl
@@ -60,14 +90,13 @@ impl Display for Node {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
             Self::Program(decls) => {
-                write!(f, "PROGRAM\n").unwrap();
-                decls
-                    .iter()
-                    .for_each(|decl| write!(f, "{}\n", decl).unwrap());
-
+                writeln!(f, "Program")?;
+                for decl in decls {
+                    decl.fmt_tree(f, 1)?;
+                }
                 Ok(())
             }
-            Self::Declaration(decl) => write!(f, "{}", decl),
+            Self::Declaration(decl) => decl.fmt_tree(f, 0),
         }
     }
 }
@@ -98,26 +127,25 @@ pub enum Declaration {
     VAR(VarDecl),
 }
 
-impl Display for Declaration {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+impl Declaration {
+    fn fmt_tree(&self, f: &mut Formatter<'_>, depth: usize) -> Result {
         match self {
             Self::FUNCTION(func) => {
-                write!(f, "\tFUNCTION({})\n{}", func.f.name, func.block).unwrap();
-                Ok(())
+                write_indent(f, depth)?;
+                let id = func.f.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
+                let params: Vec<String> = func.f.params.iter().map(|p| p.to_string()).collect();
+                let results: Vec<String> = func.f.results.iter().map(|r| r.to_string()).collect();
+                writeln!(f, "Function {} ${} ({}) -> ({})", func.f.name, id, params.join(", "), results.join(", "))?;
+                func.block.fmt_tree(f, depth + 1)
             }
-            Self::VAR(var_decl) => {
-                let s = match var_decl.var.id.get() {
-                    Some(id) => format!("{}", id),
-                    None => String::from("None"),
-                };
-                let s = format!("\tVAR({}, {}, {}", var_decl.var.name, s, var_decl.var.var_type);
-                let s = match &var_decl.value {
-                    Some(v) => format!("{}, {})", s, v),
-                    None => format!("{}, None)", s),
-                };
-                write!(f, "{}", s)
-            }
+            Self::VAR(var_decl) => fmt_var_decl(var_decl, f, depth),
         }
+    }
+}
+
+impl Display for Declaration {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        self.fmt_tree(f, 0)
     }
 }
 
@@ -151,52 +179,66 @@ pub struct If {
     pub alternate: Option<Box<Stmt>>,
 }
 
-impl Display for Stmt {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+impl Stmt {
+    fn fmt_tree(&self, f: &mut Formatter<'_>, depth: usize) -> Result {
         match self {
-            Self::RETURN(expr) => write!(f, "\tRETURN({})", expr),
-            Self::EXPR(expr) => write!(f, "\tEXPR({})", expr),
-            Self::FOR(for_stmt) => {
-                let mut s = String::from("\tFOR(");
-                if let Some(pre) = &for_stmt.pre {
-                    s = format!("{}PRE: {},", s, pre);
-                };
-                s = format!("{}, COND: {}", s, &for_stmt.cond);
-                if let Some(post) = &for_stmt.post {
-                    s = format!("{}, POST: {}", s, post);
-                }
-                let _ = write!(f, "{})\n{}", s, for_stmt.block);
-                Ok(())
+            Self::RETURN(expr) => {
+                write_indent(f, depth)?;
+                writeln!(f, "Return {}", expr)
             }
-            Self::VAR(var_decl) => {
-                let s = match var_decl.var.id.get() {
-                    Some(id) => format!("{}", id),
-                    None => String::from("None"),
-                };
-                let s = format!("\tVAR({}, {}, {}", var_decl.var.name, s, var_decl.var.var_type);
-                let s = match &var_decl.value {
-                    Some(v) => format!("{}, {})", s, v),
-                    None => format!("{}, None)", s),
-                };
-                write!(f, "{}", s)
+            Self::EXPR(expr) => {
+                write_indent(f, depth)?;
+                writeln!(f, "ExprStmt {}", expr)
+            }
+            Self::VAR(var_decl) => fmt_var_decl(var_decl, f, depth),
+            Self::FOR(for_stmt) => {
+                write_indent(f, depth)?;
+                writeln!(f, "For")?;
+                if let Some(pre) = &for_stmt.pre {
+                    write_indent(f, depth + 1)?;
+                    writeln!(f, "pre:")?;
+                    pre.fmt_tree(f, depth + 2)?;
+                }
+                write_indent(f, depth + 1)?;
+                writeln!(f, "cond: {}", for_stmt.cond)?;
+                if let Some(post) = &for_stmt.post {
+                    write_indent(f, depth + 1)?;
+                    writeln!(f, "post: {}", post)?;
+                }
+                write_indent(f, depth + 1)?;
+                writeln!(f, "body:")?;
+                for_stmt.block.fmt_tree(f, depth + 2)
             }
             Self::IF(if_stmt) => {
-                let _ = write!(f, "\tIF({})\n{}", if_stmt.cond, if_stmt.consequent);
+                write_indent(f, depth)?;
+                writeln!(f, "If")?;
+                write_indent(f, depth + 1)?;
+                writeln!(f, "cond: {}", if_stmt.cond)?;
+                write_indent(f, depth + 1)?;
+                writeln!(f, "then:")?;
+                if_stmt.consequent.fmt_tree(f, depth + 2)?;
                 if let Some(alternate) = &if_stmt.alternate {
-                    let _ = write!(f, "\n\t\tELSE\n{}", alternate);
+                    write_indent(f, depth + 1)?;
+                    writeln!(f, "else:")?;
+                    alternate.fmt_tree(f, depth + 2)?;
                 }
                 Ok(())
             }
             Self::BLOCK(block) => {
-                write!(f, "\tBLOCK").unwrap();
-                block
-                    .stmts
-                    .iter()
-                    .for_each(|stmt| write!(f, "\n\t{}", stmt).unwrap());
-                write!(f, "\n\tEND").unwrap();
+                write_indent(f, depth)?;
+                writeln!(f, "Block")?;
+                for stmt in &block.stmts {
+                    stmt.fmt_tree(f, depth + 1)?;
+                }
                 Ok(())
             }
         }
+    }
+}
+
+impl Display for Stmt {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        self.fmt_tree(f, 0)
     }
 }
 
@@ -240,7 +282,14 @@ pub enum Expr {
 impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
-            Self::IDENT(ident) => write!(f, "{}", ident.lexeme),
+            Self::IDENT(ident) => {
+                write!(f, "Ident({}", ident.lexeme)?;
+                if let Some(sym) = &ident.sym {
+                    write!(f, " -> ")?;
+                    fmt_symbol(sym, f)?;
+                }
+                write!(f, ")")
+            }
             Self::CONSTANT(num) => write!(f, "{}", num),
             Self::BOOL(b) => write!(f, "{}", b),
             Self::PREFIX(prefix) => write!(f, "PrefixExpr({}, {})", prefix.op, prefix.operand),

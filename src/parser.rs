@@ -1,11 +1,12 @@
 use std::rc::Rc;
+use core::cell::Cell;
 
 use crate::ast::{
     Block, Call, Declaration, Expr, For, FunctionDecl, Ident, If, Infix, Node, Prefix, Stmt,
     VarDecl,
 };
 use crate::lexer::Token;
-use crate::symbol_table::{Function, SymbolTable, Type, Variable, VariableType};
+use crate::symbol_table::{Function, Type, Variable};
 
 #[derive(PartialOrd, Ord, PartialEq, Eq)]
 enum Precedence {
@@ -84,7 +85,7 @@ impl Parser {
     fn parse_decl(&mut self) -> Declaration {
         match self.curr_token {
             Token::FN => self.parse_fn_decl(),
-            Token::VAR => self.parse_var_decl_with_semicolon(),
+            Token::VAR => self.parse_var_decl_with_semicolon(true),
             _ => panic!("No matching declaration"),
         }
     }
@@ -103,6 +104,7 @@ impl Parser {
 
         let block = self.parse_block_statement();
         let f = Function {
+            id: Cell::new(None),
             name: name,
             params: Vec::new(),
             results: Vec::new(),
@@ -110,7 +112,7 @@ impl Parser {
         Declaration::FUNCTION(FunctionDecl { f: Rc::new(f), block })
     }
 
-    fn parse_var_decl(&mut self) -> Declaration {
+    fn parse_var_decl(&mut self, global: bool) -> Declaration {
         self.consume(Token::VAR);
 
         let name = match &self.curr_token {
@@ -118,24 +120,28 @@ impl Parser {
             _ => panic!("Expected identifier, got {}", self.curr_token),
         };
         self.advance();
-        let var_type = self.parse_var_type();
+        let type_name = self.parse_var_type_name();
 
         let var = match self.curr_token {
             Token::ASSIGN => {
                 self.consume(Token::ASSIGN);
                 let value = Some(self.parse_expr(Precedence::NONE));
                 let var = Variable {
-                    id: None.into(),
+                    id: Cell::new(None),
                     name: name,
-                    var_type: var_type,
+                    global,
+                    type_name, 
+                    var_type: None, //var_type,
                 };
                 Declaration::VAR(VarDecl { var: Rc::new(var), value })
             }
             Token::SEMICOLON => {
                 let var = Variable {
-                    id: None.into(),
+                    id: Cell::new(None),
                     name: name,
-                    var_type: var_type,
+                    global,
+                    type_name,
+                    var_type: None,
                 };
 
                 Declaration::VAR(VarDecl {
@@ -149,13 +155,13 @@ impl Parser {
         var
     }
 
-    fn parse_var_decl_with_semicolon(&mut self) -> Declaration {
-        let decl = self.parse_var_decl();
+    fn parse_var_decl_with_semicolon(&mut self, global: bool) -> Declaration {
+        let decl = self.parse_var_decl(global);
         self.consume(Token::SEMICOLON);
         decl
     }
 
-    fn parse_var_type(&mut self) -> VariableType {
+    fn parse_var_type(&mut self) -> Type {
         let mut dims = Vec::new();
         let mut depth = 0;
         while !matches!(self.curr_token, Token::IDENTIFIER(_)) {
@@ -189,12 +195,42 @@ impl Parser {
             }
         };
         self.advance();
-        VariableType {
-            type_name,
+        Type {
+            name: type_name,
             depth,
             dims,
+            size: 8, // TODO: support sizes other than 8!
         }
-    }
+    } 
+
+    // TODO: PARSE THE TYPE NAME HERE AND THEN DO A LOOK UP IN THE RESOLVER
+    // CREATING ANY TYPES NECESSARY TO SUPPORT THE TYPE e.g. **T should create
+    // the types **T, *T, and T. Also figure out syntax for arrays of pointers.
+    // ([10]*T for array of 10 pointers to T?)
+    fn parse_var_type_name(&mut self) -> String {
+        let mut s = String::new();
+        if self.curr_token == Token::LBRACKET {
+            while matches!(self.curr_token, Token::LBRACKET) {
+                self.consume(Token::LBRACKET);
+                let dim = match self.curr_token {
+                    Token::NUMBER(n) => n,
+                    _ => panic!("expecting size of array"),
+                };
+                self.consume(Token::RBRACKET);
+                s = format!("{}[{}]", s, dim);
+            }
+        }
+        if self.curr_token == Token::ASTERISK {
+            while matches!(self.curr_token, Token::ASTERISK) {
+                self.consume(Token::ASTERISK);
+                s = format!("{}*", s);
+            }
+        }
+        match &self.curr_token {
+            Token::IDENTIFIER(ident) => format!("{}{}", s, ident),
+            _ => panic!("expecting a type name!"),
+        }
+    } 
 
     fn parse_block_statement(&mut self) -> Stmt {
         self.consume(Token::LBRACE);
@@ -212,7 +248,7 @@ impl Parser {
             Token::RETURN => self.parse_return_statement(),
             Token::FOR => self.parse_for_statement(),
             Token::IF => self.parse_if_statement(),
-            Token::VAR => match self.parse_var_decl_with_semicolon() {
+            Token::VAR => match self.parse_var_decl_with_semicolon(false) {
                 Declaration::VAR(var) => Stmt::VAR(var),
                 _ => panic!("Expected variable declaration"),
             },
@@ -245,7 +281,7 @@ impl Parser {
         // CHECK IF WE HAVE A VARIABLE DECLARATION BEFORE PARSING AN EXPRESSION
         let stmt: Stmt;
         if self.curr_token == Token::VAR {
-            stmt = match self.parse_var_decl() {
+            stmt = match self.parse_var_decl(false) {
                 Declaration::VAR(var) => Stmt::VAR(var),
                 _ => panic!("expecting variable declaration!"),
             }

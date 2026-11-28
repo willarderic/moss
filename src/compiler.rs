@@ -1,80 +1,18 @@
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter, Result};
-use std::str::FromStr;
 use std::vec;
 
-use strum::IntoEnumIterator;
 
+use strum::IntoEnumIterator;
 use crate::ast::*;
 use crate::lexer::Token;
-use crate::symbol_table::{SymbolTable, TypeSym, VarSym, ValueId, BlockId};
+use crate::symbol_table::{SymbolTable, VarType, ValueId, BlockId};
 
 /*
  * SSA generation is going to be implemented based on https://dl.acm.org/doi/pdf/10.1145/197320.197331
  */
 
-#[derive(
-    Clone,
-    Debug,
-    Eq,
-    PartialEq,
-    strum_macros::Display,
-    strum_macros::EnumIter,
-    strum_macros::EnumString,
-)]
-enum BuiltInTypes {
-    // integer types
-    U8,
-    U16,
-    U32,
-    U64,
-    I8,
-    I16,
-    I32,
-    I64,
-    Char,
-    // Boolean
-    Bool,
-}
 
-fn builtin_type_size(builtin_type: BuiltInTypes) -> u64 {
-    match builtin_type {
-        BuiltInTypes::U8 | BuiltInTypes::I8 | BuiltInTypes::Char | BuiltInTypes::Bool => 1,
-        BuiltInTypes::U16 | BuiltInTypes::I16 => 2,
-        BuiltInTypes::U32 | BuiltInTypes::I32 => 4,
-        BuiltInTypes::U64 | BuiltInTypes::I64 => 8,
-    }
-}
-
-fn is_numeric_type(type_name: &str) -> bool {
-    let builtin_type = match BuiltInTypes::from_str(type_name) {
-        Ok(t) => t,
-        Err(_) => return false,
-    };
-    match builtin_type {
-        BuiltInTypes::U8
-        | BuiltInTypes::I8
-        | BuiltInTypes::Char
-        | BuiltInTypes::U16
-        | BuiltInTypes::I16
-        | BuiltInTypes::U32
-        | BuiltInTypes::I32
-        | BuiltInTypes::U64
-        | BuiltInTypes::I64 => true,
-        _ => false,
-    }
-}
-
-fn is_bool_type(type_name: &str) -> bool {
-    let builtin_type = match BuiltInTypes::from_str(type_name) {
-        Ok(t) => t,
-        Err(_) => return false,
-    };
-    match builtin_type {
-        BuiltInTypes::Bool => true,
-        _ => false,
-    }
-}
 
 #[derive(Hash, Clone, Debug, Eq, PartialEq)]
 enum ValueType {
@@ -150,6 +88,7 @@ fn valid_binop_and_type(op: &Op, type_name: &str) -> bool {
     }
 }
 
+
 // Representation of SSA. Essential a triple/quad data structure
 // Arguments will references to Values stored in the basic block
 #[derive(Hash, Clone, Debug, Eq, PartialEq)]
@@ -178,7 +117,7 @@ pub struct ExprInfo {
     // The id of the start of the expression
     pub start: ValueId,
     // Type of the expr for semantic analysis
-    pub var_type: VariableType,
+    pub var_type: VarType,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,54 +253,7 @@ impl Compiler {
         }
     }
 
-    fn add_builtins(&mut self) {
-        for builtin_type in BuiltInTypes::iter() {
-            self.global_scope().define_type(
-                &format!("{}", builtin_type),
-                TypeSym {
-                    size: builtin_type_size(builtin_type),
-                },
-            );
-        }
-    }
-
-    fn global_scope(&mut self) -> &mut SymbolTable {
-        self.scopes.first_mut().unwrap()
-    }
-
-    fn scope(&mut self) -> &mut SymbolTable {
-        self.scopes.last_mut().unwrap()
-    }
-
-    // TODO: will types only exist in the global scope? Is this function required?
-    fn get_type_all_scopes(&self, ident: &str) -> Option<&TypeSym> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(type_info) = scope.get_type(ident) {
-                return Some(type_info);
-            }
-        }
-        None
-    }
-
-    fn get_var_all_scopes(&self, ident: &str) -> Option<&VarSym> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(var_info) = scope.get_variable(ident) {
-                return Some(var_info);
-            }
-        }
-        None
-    }
-
-    pub fn update_variable(&mut self, ident: &str, var_info: VarSym) {
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(_) = scope.get_variable(ident) {
-                scope.define_variable(ident, var_info);
-                break;
-            }
-        }
-    }
-
-    pub fn gen_ssa(&mut self, node: &Node) -> Vec<Function> {
+   pub fn gen_ssa(&mut self, node: &Node) -> Vec<Function> {
         // Create the global symbol table
         self.scopes.push(SymbolTable::new());
         self.add_builtins();
