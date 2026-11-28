@@ -1,7 +1,5 @@
-use std::collections::HashMap;
-
 use crate::ast::*;
-use crate::symbol_table::{FnSym, SymbolTable, VarSym};
+use crate::symbol_table::{SymbolTable, Symbol};
 
 pub struct Resolver {
     next_sym_id: u64,
@@ -37,21 +35,14 @@ impl Resolver {
         if let Node::Program(decls) = ast {
             decls.iter().for_each(|decl| match decl {
                 Declaration::FUNCTION(fn_decl) => {
-                    let fn_sym = FnSym {
-                        id: self.next_id(),
-                        name: fn_decl.name.clone(),
-                        params: Vec::new(),
-                        results: Vec::new(),
-                    };
-                    self.scope().define_function(fn_sym);
+                    let f = fn_decl.f.clone();
+                    f.id.set(Some(self.next_id()));
+                    self.scope().define_function(f);
                 }
                 Declaration::VAR(var_decl) => {
-                    let var_sym = VarSym {
-                        id: self.next_id(),
-                        name: var_decl.name.clone(),
-                        var_type: var_decl.var_type.clone(),
-                    };
-                    self.scope().define_variable(var_sym);
+                    let var = var_decl.var.clone();
+                    var.id.set(Some(self.next_id()));
+                    self.scope().define_variable(var);
                 }
             })
         }
@@ -79,12 +70,9 @@ impl Resolver {
         match stmt {
             Stmt::BLOCK(block) => self.resolve_block_stmt(block),
             Stmt::VAR(var_decl) => {
-                let var_sym = VarSym {
-                    id: self.next_id(),
-                    name: var_decl.name.clone(),
-                    var_type: var_decl.var_type.clone(),
-                };
-                self.scope().define_variable(&var_sym);
+                let var = var_decl.var.clone();
+                var.id.set(Some(self.next_id()));
+                self.scope().define_variable(var);
             }
             Stmt::FOR(for_stmt) => {
                 if let Some(pre) = for_stmt.pre.as_mut() {
@@ -125,7 +113,7 @@ impl Resolver {
                 // construction
                 let result = self.scope().get_variable(&ident.lexeme);
                 match result {
-                    Some(var) => ident.id = Some(var.id),
+                    Some(var) => ident.sym = Some(Symbol::VARIABLE(var.clone())),
                     None => panic!("undefined variable!!"),
                 };
             }

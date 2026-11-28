@@ -1,5 +1,5 @@
 use std::fmt::{Display, Formatter, Result};
-use std::vec;
+use std::rc::Rc;
 
 use crate::lexer::Token;
 use crate::symbol_table::{Symbol, Variable, Function, Type};
@@ -50,7 +50,7 @@ op          → "==" | "!=" | "<" | "<=" | ">" | ">="
                | "+"  | "-"  | "*" | "/" ;
 call        → IDENT "(" expr_list ")" ;
 */
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Node {
     Program(Vec<Declaration>),
     Declaration(Declaration),
@@ -75,25 +75,24 @@ impl Display for Node {
 // Create separate "top" level declarations and inside block declarations
 
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct FunctionDecl {
-    pub f: Function,
+    pub f: Rc<Function>,
     pub block: Stmt,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct TypeDecl {
-    pub t: Type,
+    pub t: Rc<Type>,
 }
 
-
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct VarDecl {
-    pub var: Variable,
+    pub var: Rc<Variable>,
     pub value: Option<Expr>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Declaration {
     FUNCTION(FunctionDecl),
     VAR(VarDecl),
@@ -107,8 +106,11 @@ impl Display for Declaration {
                 Ok(())
             }
             Self::VAR(var_decl) => {
-                let s = format!("\tVAR({}", var_decl.var.name);
-                format!("{}, {}", s, var_decl.var.var_type);
+                let s = match var_decl.var.id.get() {
+                    Some(id) => format!("{}", id),
+                    None => String::from("None"),
+                };
+                let s = format!("\tVAR({}, {}, {}", var_decl.var.name, s, var_decl.var.var_type);
                 let s = match &var_decl.value {
                     Some(v) => format!("{}, {})", s, v),
                     None => format!("{}, None)", s),
@@ -119,7 +121,7 @@ impl Display for Declaration {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Stmt {
     FOR(For),
     IF(If),
@@ -129,12 +131,12 @@ pub enum Stmt {
     BLOCK(Block),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct For {
     pub pre: Option<Box<Stmt>>,
     pub cond: Expr,
@@ -142,7 +144,7 @@ pub struct For {
     pub block: Box<Stmt>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct If {
     pub cond: Expr,
     pub consequent: Box<Stmt>,
@@ -163,22 +165,25 @@ impl Display for Stmt {
                 if let Some(post) = &for_stmt.post {
                     s = format!("{}, POST: {}", s, post);
                 }
-                write!(f, "{})\n{}", s, for_stmt.block);
+                let _ = write!(f, "{})\n{}", s, for_stmt.block);
                 Ok(())
             }
             Self::VAR(var_decl) => {
-                let mut s = format!("\tVAR({}", var_decl.var.name);
-                s = format!("{}, {}", s, var_decl.var.var_type);
-                s = match &var_decl.value {
+                let s = match var_decl.var.id.get() {
+                    Some(id) => format!("{}", id),
+                    None => String::from("None"),
+                };
+                let s = format!("\tVAR({}, {}, {}", var_decl.var.name, s, var_decl.var.var_type);
+                let s = match &var_decl.value {
                     Some(v) => format!("{}, {})", s, v),
                     None => format!("{}, None)", s),
                 };
                 write!(f, "{}", s)
             }
             Self::IF(if_stmt) => {
-                write!(f, "\tIF({})\n{}", if_stmt.cond, if_stmt.consequent);
+                let _ = write!(f, "\tIF({})\n{}", if_stmt.cond, if_stmt.consequent);
                 if let Some(alternate) = &if_stmt.alternate {
-                    write!(f, "\n\t\tELSE\n{}", alternate);
+                    let _ = write!(f, "\n\t\tELSE\n{}", alternate);
                 }
                 Ok(())
             }
@@ -195,26 +200,26 @@ impl Display for Stmt {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Prefix {
     pub op: Token,
     pub operand: Box<Expr>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Infix {
     pub op: Token,
     pub left: Box<Expr>,
     pub right: Box<Expr>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Call {
     pub func: String,
     pub args: Vec<Expr>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Ident {
     // id for looking up identifier after it has been resolved
     // name of identifier
@@ -222,7 +227,7 @@ pub struct Ident {
     pub sym: Option<Symbol>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Expr {
     IDENT(Ident),
     CONSTANT(u64),

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::ast::{
     Block, Call, Declaration, Expr, For, FunctionDecl, Ident, If, Infix, Node, Prefix, Stmt,
     VarDecl,
@@ -105,7 +107,7 @@ impl Parser {
             params: Vec::new(),
             results: Vec::new(),
         };
-        Declaration::FUNCTION(FunctionDecl { f, block })
+        Declaration::FUNCTION(FunctionDecl { f: Rc::new(f), block })
     }
 
     fn parse_var_decl(&mut self) -> Declaration {
@@ -123,21 +125,21 @@ impl Parser {
                 self.consume(Token::ASSIGN);
                 let value = Some(self.parse_expr(Precedence::NONE));
                 let var = Variable {
-                    id: 0,
+                    id: None.into(),
                     name: name,
                     var_type: var_type,
                 };
-                Declaration::VAR(VarDecl { var, value })
+                Declaration::VAR(VarDecl { var: Rc::new(var), value })
             }
             Token::SEMICOLON => {
                 let var = Variable {
-                    id: 0,
+                    id: None.into(),
                     name: name,
                     var_type: var_type,
                 };
 
                 Declaration::VAR(VarDecl {
-                    var: var,
+                    var: Rc::new(var),
                     value: None,
                 })
             }

@@ -22,14 +22,18 @@ fn main() {
 
     let contents = fs::read_to_string(file_path).expect("failed to read file");
 
-    println!("Contents: \n{contents}");
+    println!("--------------- Source ---------------");
+    println!("{contents}");
+
     let tokens = lex(contents);
     println!("------------ Lexer Output ------------");
     tokens.iter().for_each(|tok| println!("\t{}", tok));
+
     let mut parser = Parser::new(tokens);
     let mut ast = parser.parse();
     println!("------------ Parser Output ------------");
     println!("{}", ast);
+    
     let mut resolver = Resolver::new();
     resolver.resolve(&mut ast);
     println!("------------ Resolv Output ------------");
