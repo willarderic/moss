@@ -1,5 +1,5 @@
 use std::fmt::{Display, Formatter, Result};
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::collections::HashMap;
 
@@ -13,8 +13,7 @@ pub struct Variable {
     pub id: Cell<Option<u64>>,
     pub name: String,
     pub global: bool,
-    pub type_name: String,
-    pub var_type: Option<Rc<Type>>,
+    pub var_type: Rc<RefCell<Type>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,33 +25,49 @@ pub struct Function {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Type {
-    pub name: String,
-    // depth of a type is how long the pointer chain is to get
-    // to the underlying type
-    pub depth: u64,
-    // dimensions is the array dimensions of the type (can be multiple dimensions)
+pub struct ArrayType {
+    pub elem_id: u64,
     pub dims: Vec<u64>,
-    // the size in bytes of the type
-    pub size: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PointerType {
+    pub elem_id: u64
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, strum_macros::Display)]
+pub enum Kind {
+    PLAIN,
+    POINTER(PointerType), 
+    ARRAY(ArrayType),
+}
+
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Type {
+    pub id: Option<u64>,
+    // The base of the type name (so just the identifier part. The T if the type is **T).
+    pub base_name: String, 
+    // The full name of the type including []'s and *'s
+    pub name: String,
+    pub size: Option<u64>,
+    pub kind: Option<Kind>,
 }
 
 impl Display for Type {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        let s = match self.kind.as_ref() {
+            Some(kind) => &kind.to_string(),
+            None => "None",
+        };
+
         write!(
             f,
-            "VarType<ident: {}, depth: {}, dims: ",
-            self.name, self.depth
+            "Type<id: {}, name: {}, base_name: {}, size: {}, kind: {}",
+            self.id.unwrap_or_else(|| 0), self.name, self.base_name, self.size.unwrap_or_else(|| 0), s
         )?;
-        if self.dims.is_empty() {
-            write!(f, "0")?;
-        } else {
-            for dim in &self.dims {
-                write!(f, "[{}]", dim)?;
-            }
-        }
-        write!(f, ", {}", self.size)?;
-        write!(f, ">")
+       write!(f, ", size: {}", self.size.unwrap_or_else(|| 0))?;
+       write!(f, ">")
     }
 }
 
@@ -133,14 +148,11 @@ impl Display for SymbolTable {
         for key in self.table.keys() {
             match &self.table[key] {
                 Symbol::VARIABLE(var_info) => {
-                    let s = match var_info.id.get() {
-                        Some(id) => format!("{}", id),
-                        None => String::from("None"),
-                    };
-                    write!(f, "name: [{} | id: {} | {}]\n", key, s, var_info.var_type.unwrap()).unwrap()
+                    let t = var_info.var_type.borrow();
+                    write!(f, "name: [{} | id: {} | {}]\n", key, var_info.id.get().unwrap_or_else(|| 0), t).unwrap()
                 },
-                Symbol::TYPE(type_info) => write!(f, "[type: {} | size: {}]\n", key, type_info.size).unwrap(),
-                Symbol::FUNCTION(fn_sym) => write!(f, "[name: {}]", fn_sym.name).unwrap(),
+                Symbol::TYPE(type_info) => write!(f, "[type: {} | id: {} | size: {}]\n", key, type_info.id.unwrap_or_else(|| 0), type_info.size.unwrap_or_else(|| 0)).unwrap(),
+                Symbol::FUNCTION(fn_sym) => write!(f, "[id: {} | name: {}]\n", fn_sym.id.get().unwrap_or_else(|| 0), fn_sym.name).unwrap(),
             };
         };
         Ok(())

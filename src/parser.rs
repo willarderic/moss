@@ -1,5 +1,5 @@
 use std::rc::Rc;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use crate::ast::{
     Block, Call, Declaration, Expr, For, FunctionDecl, Ident, If, Infix, Node, Prefix, Stmt,
@@ -120,7 +120,7 @@ impl Parser {
             _ => panic!("Expected identifier, got {}", self.curr_token),
         };
         self.advance();
-        let type_name = self.parse_var_type_name();
+        let var_type = self.parse_var_type();
 
         let var = match self.curr_token {
             Token::ASSIGN => {
@@ -130,8 +130,7 @@ impl Parser {
                     id: Cell::new(None),
                     name: name,
                     global,
-                    type_name, 
-                    var_type: None, //var_type,
+                    var_type: Rc::new(RefCell::new(var_type)),
                 };
                 Declaration::VAR(VarDecl { var: Rc::new(var), value })
             }
@@ -140,8 +139,7 @@ impl Parser {
                     id: Cell::new(None),
                     name: name,
                     global,
-                    type_name,
-                    var_type: None,
+                    var_type: Rc::new(RefCell::new(var_type)),
                 };
 
                 Declaration::VAR(VarDecl {
@@ -161,53 +159,11 @@ impl Parser {
         decl
     }
 
-    fn parse_var_type(&mut self) -> Type {
-        let mut dims = Vec::new();
-        let mut depth = 0;
-        while !matches!(self.curr_token, Token::IDENTIFIER(_)) {
-            match self.curr_token {
-                Token::ASTERISK => {
-                    depth += 1;
-                    self.consume(Token::ASTERISK);
-                }
-                Token::LBRACKET => {
-                    self.consume(Token::LBRACKET);
-                    let dim = match self.curr_token {
-                        Token::NUMBER(n) => n,
-                        _ => panic!("expecting size of array"),
-                    };
-                    dims.push(dim);
-                    self.advance();
-                    self.consume(Token::RBRACKET);
-                }
-                _ => (),
-            };
-        }
-
-        let type_name = match &self.curr_token {
-            Token::IDENTIFIER(ident) => String::from(ident),
-            _ => {
-                panic!("expecting variable type");
-                // if pointer || array || array_size != 0 {
-                //     panic!("expected *, [, or ident");
-                // }
-                // return None
-            }
-        };
-        self.advance();
-        Type {
-            name: type_name,
-            depth,
-            dims,
-            size: 8, // TODO: support sizes other than 8!
-        }
-    } 
-
     // TODO: PARSE THE TYPE NAME HERE AND THEN DO A LOOK UP IN THE RESOLVER
     // CREATING ANY TYPES NECESSARY TO SUPPORT THE TYPE e.g. **T should create
     // the types **T, *T, and T. Also figure out syntax for arrays of pointers.
     // ([10]*T for array of 10 pointers to T?)
-    fn parse_var_type_name(&mut self) -> String {
+    fn parse_var_type(&mut self) -> Type {
         let mut s = String::new();
         if self.curr_token == Token::LBRACKET {
             while matches!(self.curr_token, Token::LBRACKET) {
@@ -216,6 +172,7 @@ impl Parser {
                     Token::NUMBER(n) => n,
                     _ => panic!("expecting size of array"),
                 };
+                self.advance();
                 self.consume(Token::RBRACKET);
                 s = format!("{}[{}]", s, dim);
             }
@@ -226,9 +183,18 @@ impl Parser {
                 s = format!("{}*", s);
             }
         }
-        match &self.curr_token {
-            Token::IDENTIFIER(ident) => format!("{}{}", s, ident),
+        let base = match &self.curr_token {
+            Token::IDENTIFIER(ident) => ident.clone(),
             _ => panic!("expecting a type name!"),
+        };
+        s = format!("{}{}", s, base.clone());
+        self.advance();
+        Type {
+            id: None,
+            name: s,
+            base_name: base,
+            size: None,
+            kind: None,
         }
     } 
 

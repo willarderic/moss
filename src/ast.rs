@@ -14,20 +14,22 @@ fn fmt_symbol(sym: &Symbol, f: &mut Formatter<'_>) -> Result {
     match sym {
         Symbol::VARIABLE(var) => {
             let id = var.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
-            write!(f, "var${} {}", id, var.var_type)
+            let var_type = var.var_type.borrow();
+            write!(f, "var${} {}", id, var_type)
         }
         Symbol::FUNCTION(func) => {
             let id = func.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
             write!(f, "fn${} {}", id, func.name)
         }
-        Symbol::TYPE(t) => write!(f, "type {} (size {})", t.name, t.size),
+        Symbol::TYPE(t) => write!(f, "type {} (size {})", t.name, t.size.unwrap_or_else(|| 0)),
     }
 }
 
 fn fmt_var_decl(var_decl: &VarDecl, f: &mut Formatter<'_>, depth: usize) -> Result {
     write_indent(f, depth)?;
     let id = var_decl.var.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
-    write!(f, "Var {} ${}: {}", var_decl.var.name, id, var_decl.var.var_type)?;
+    let var_type = var_decl.var.var_type.borrow();
+    write!(f, "Var {} ${}: {}", var_decl.var.name, id, var_type)?;
     if let Some(value) = &var_decl.value {
         write!(f, " = {}", value)?;
     }
