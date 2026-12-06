@@ -176,7 +176,7 @@ impl Resolver {
         if let Node::Program(decls) = ast {
             decls.iter_mut().for_each(|decl| match decl {
                 Declaration::FUNCTION(fn_decl) => {
-                    self.resolve_stmt(&mut fn_decl.block);
+                    self.resolve_stmt(&mut fn_decl.block_stmt);
                 }
                 _ => (),
             });

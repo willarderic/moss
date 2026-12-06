@@ -3,6 +3,7 @@ use core::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::collections::HashMap;
 
+pub type FunctionId = u64;
 pub type BlockId = u64; 
 pub type ValueId = u64;
 pub type SymbolId = u64;

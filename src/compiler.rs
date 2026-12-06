@@ -1,33 +1,17 @@
+use core::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter, Result};
+use std::rc::Rc;
 use std::vec;
 
-
-use strum::IntoEnumIterator;
 use crate::ast::*;
 use crate::lexer::Token;
-use crate::symbol_table::{SymbolTable, VarType, ValueId, BlockId};
+use crate::symbol_table::{BlockId, FunctionId, Symbol, SymbolTable, ValueId, Variable};
+use strum::IntoEnumIterator;
 
 /*
  * SSA generation is going to be implemented based on https://dl.acm.org/doi/pdf/10.1145/197320.197331
  */
-
-
-
-#[derive(Hash, Clone, Debug, Eq, PartialEq)]
-enum ValueType {
-    ID(u64),
-    CONST(u64),
-}
-
-impl Display for ValueType {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        match self {
-            Self::ID(id) => write!(f, "{}", id),
-            Self::CONST(n) => write!(f, "{}", n),
-        }
-    }
-}
 
 #[derive(Hash, Clone, Debug, Eq, PartialEq, strum_macros::Display)]
 enum Op {
@@ -70,24 +54,25 @@ enum Op {
     IF,
     IF_FALSE,
     RET_VAL,
+    PHI,
+    DEAD,
     RET,
 }
 
-fn valid_binop_and_type(op: &Op, type_name: &str) -> bool {
-    match op {
-        // arith ops most restrictive operations. Can only be performed on numbers
-        Op::ADD | Op::MULT | Op::SUB | Op::DIV | Op::LT | Op::GT | Op::LEQ | Op::GEQ => {
-            is_numeric_type(type_name)
-        }
-        // logic ops less restictive, but can only be done on numbers and bools
-        Op::NOT | Op::AND | Op::OR | Op::XOR => {
-            is_numeric_type(type_name) || is_bool_type(type_name)
-        }
-        // Other things such as EQ and NEQ can be performed on any types.
-        _ => true,
-    }
-}
-
+// fn valid_binop_and_type(op: &Op, type_name: &str) -> bool {
+//     match op {
+//         // arith ops most restrictive operations. Can only be performed on numbers
+//         Op::ADD | Op::MULT | Op::SUB | Op::DIV | Op::LT | Op::GT | Op::LEQ | Op::GEQ => {
+//             is_numeric_type(type_name)
+//         }
+//         // logic ops less restictive, but can only be done on numbers and bools
+//         Op::NOT | Op::AND | Op::OR | Op::XOR => {
+//             is_numeric_type(type_name) || is_bool_type(type_name)
+//         }
+//         // Other things such as EQ and NEQ can be performed on any types.
+//         _ => true,
+//     }
+// }
 
 // Representation of SSA. Essential a triple/quad data structure
 // Arguments will references to Values stored in the basic block
@@ -95,33 +80,22 @@ fn valid_binop_and_type(op: &Op, type_name: &str) -> bool {
 pub struct Value {
     id: ValueId,
     op: Op,
-    args: Vec<ValueType>,
+    args: Vec<ValueId>,
+    block_id: BlockId,
 }
 
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let mut s = format!("v{} = {}", self.id, self.op);
-        for arg in self.args.iter() {
-            match arg {
-                ValueType::ID(id) => s = format!("{} v{}", s, id),
-                ValueType::CONST(c) => s = format!("{} {}", s, c),
-            }
+        for v in &self.args {
+            s = format!("{} {}", s, v);
         }
         write!(f, "{}", s)
     }
 }
 
-pub struct ExprInfo {
-    // id of the final value of the expression
-    pub end: ValueId,
-    // The id of the start of the expression
-    pub start: ValueId,
-    // Type of the expr for semantic analysis
-    pub var_type: VarType,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum BlockType {
+pub enum BlockType {
     ENTRY,
     PLAIN,
     DEAD,
@@ -139,19 +113,20 @@ impl Display for BlockType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct BasicBlock {
-    pub id: u64,
+    pub id: BlockId,
     pub preds: Vec<BlockId>,
     pub succs: Vec<BlockId>,
-    pub code: Vec<Value>,
+    pub code: Vec<Rc<RefCell<Value>>>,
     pub block_type: BlockType,
     pub sealed: bool,
     pub filled: bool,
+    pub fid: FunctionId,
 }
 
 impl BasicBlock {
-    fn new(id: u64) -> Self {
+    fn new(id: BlockId, fid: FunctionId) -> Self {
         BasicBlock {
             id,
             preds: Vec::new(),
@@ -160,6 +135,7 @@ impl BasicBlock {
             block_type: BlockType::PLAIN,
             sealed: false,
             filled: false,
+            fid,
         }
     }
 }
@@ -177,52 +153,31 @@ impl Display for BasicBlock {
             .for_each(|bb| write!(f, "{} ", bb).unwrap());
         self.code
             .iter()
-            .for_each(|val| write!(f, "\t{}\n", val).unwrap());
+            .for_each(|val| write!(f, "\t{}\n", val.borrow()).unwrap());
         Ok(())
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Function {
+#[derive(Clone, Debug)]
+pub struct SSAFunction {
+    id: FunctionId,
     name: String,
     blocks: HashMap<BlockId, BasicBlock>,
-    next_block_id: BlockId,
-    next_value_id: ValueId,
+    values: HashMap<ValueId, Rc<RefCell<Value>>>,
 }
 
-impl Function {
-    fn new(name: String) -> Self {
-        Function {
+impl SSAFunction {
+    fn new(id: FunctionId, name: String) -> Self {
+        SSAFunction {
+            id,
             name,
             blocks: HashMap::new(),
-            next_block_id: 1,
-            next_value_id: 1,
+            values: HashMap::new(),
         }
-    }
-
-    fn new_basic_block(&mut self) -> BlockId {
-       let block_id = self.next_block_id;
-       self.next_block_id += 1;
-       let block = BasicBlock::new(block_id);  
-       self.blocks.insert(block.id, block);
-       block_id
-    }
-
-    fn new_value(&mut self, block: BlockId, op: Op, args: Vec<ValueType>) -> ValueId {
-        let val_id = self.next_value_id;
-        self.next_value_id += 1;
-        let v = Value{
-            id: val_id, 
-            op: op,
-            args: args
-        };
-        self.blocks.get_mut(&block).unwrap().code.push(v);
-
-        val_id
     }
 }
 
-impl Display for Function {
+impl Display for SSAFunction {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         write!(f, "{}:\n", self.name).unwrap();
         Ok(())
@@ -230,16 +185,20 @@ impl Display for Function {
 }
 
 pub struct Compiler {
-    fns: Vec<Function>,
-    scopes: Vec<SymbolTable>,
-    block: BlockId,
+    fns: HashMap<FunctionId, SSAFunction>,
+    // fid, bbid, and vid start out at 0 as initial values. Will not have any ids associated with 0.
+    fid: FunctionId,
+    bbid: BlockId,
+    vid: ValueId,
+    current_def: HashMap<(u64, BlockId), ValueId>,
+    incomplete_phis: HashMap<(u64, BlockId), ValueId>,
 }
 
 impl Display for Compiler {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         self.fns
             .iter()
-            .for_each(|func| write!(f, "{}", func).expect("fn not found"));
+            .for_each(|(_, func)| write!(f, "{}", func).expect("fn not found"));
         Ok(())
     }
 }
@@ -247,385 +206,229 @@ impl Display for Compiler {
 impl Compiler {
     pub fn new() -> Self {
         Self {
-            fns: Vec::new(),
-            scopes: Vec::new(),
-            block: 0,
+            fns: HashMap::new(),
+            fid: 0,
+            bbid: 0,
+            vid: 0,
+            current_def: HashMap::new(),
+            incomplete_phis: HashMap::new(),
         }
     }
 
-   pub fn gen_ssa(&mut self, node: &Node) -> Vec<Function> {
-        // Create the global symbol table
-        self.scopes.push(SymbolTable::new());
-        self.add_builtins();
-        println!("Global {}", self.scopes.last().unwrap());
-        if let Node::Program(decls) = node {
-            decls.iter().for_each(|decl| {
-                match decl {
-                    Declaration::Function(fn_decl) => {
-                        let mut function = Function::new(fn_decl.name.clone());
-                        self.block = function.new_basic_block();
-                        self.gen_block_stmt(&mut function, &fn_decl.block);
-                        self.fns.push(function);
-                    },
-                    Declaration::Variable(var_decl) => (),
-                }
-                
-            });
-        } else {
-            panic!("expecting program to generate IR!");
-        }
-        self.fns.clone()
+    fn next_vid(&mut self) -> ValueId {
+        let next = self.vid;
+        self.vid += 1;
+        next
     }
 
-    fn gen_block_stmt_no_scope(&mut self, f: &mut Function, block: &Block) {
-        block
-            .stmts
-            .iter()
-            .for_each(|stmt| self.gen_stmt(f, &stmt));
+    fn next_bbid(&mut self) -> BlockId {
+        let next = self.bbid;
+        self.bbid += 1;
+        next
     }
 
-    fn gen_block_stmt(&mut self, f: &mut Function, block: &Block) {
-        self.scopes.push(SymbolTable::new());
-        let code = self.gen_block_stmt_no_scope(f, block);
-        self.scopes.pop();
+    fn next_fid(&mut self) -> FunctionId {
+        let next = self.fid;
+        self.fid += 1;
+        next
     }
 
-    fn gen_stmt(&mut self, f: &mut Function, stmt: &Stmt) {
-        match stmt {
-            Stmt::VarDecl(var) => self.gen_var_decl(f, var),
-            Stmt::ExprStmt(expr) => self.gen_expr(f, expr),
-            Stmt::IfStmt(if_stmt) => self.gen_if_stmt(if_stmt),
-            Stmt::ReturnStmt(expr) => self.gen_ret_stmt(expr),
-            Stmt::BlockStmt(block) => self.gen_block_stmt(f, block),
-            Stmt::ForStmt(for_stmt) => self.gen_for_stmt(for_stmt),
-            _ => panic!("cannot generate ssa for statement"),
-        };
-    }
-
-    fn gen_var_decl(&mut self, f: &mut Function, var: &Variable) {
-        let expr_info: ExprInfo;
-        if let Some(expr) = var.value.clone() {
-            // if we are declaring and assigning the variable to a value
-            // calculate the value of the expression
-            expr_info = self.gen_expr(f, &expr);
-        } else {
-            // if this is just a declaration, assign the value of the
-            // variable to 0.
-
-            let val_id = f.new_value(self.block, Op::CONST, vec![ValueType::CONST(0)]); 
-
-
-            // TODO: What do I want to do about VariableType?? How to denote pointer or array
-            // Can be multilevel pointers? Maybe a "pointer_depth" value that says
-            // how much pointer indirection it is. maybe vector of array dimensions to say 
-            // what the array is.
-            let var_type = VariableType {
-                type_name: BuiltInTypes::U64.to_string(),
-                depth: 0,
-                dims: Vec::new(),
-            };
-
-            expr_info = ExprInfo {
-                end: val_id,
-                start: val_id,
-                var_type: var_type,
-            }
-        }
-        // Check if the type we are declaring the variable as exists
-        self.get_type_all_scopes(&var.var_type.type_name)
-            .expect(&format!(
-                "cannot declare variable as {}: type does not exit",
-                var.var_type.type_name
-            ));
-
-        if let Some(_) = self.scope().get_variable(&var.name) {
-            panic!("redefinition of variable!!");
-        }
-
-        self.scope().define_variable(
-            &var.name,
-            VarSym {
-                // The value of the variable is the last value in the expression
-                id: expr_info.end,
-                var_type: var.var_type.clone(),
-            },
-        );
-    }
-
-    fn gen_if_stmt(&mut self, if_stmt: &If) {
-        let mut code = Vec::new();
-        let mut expr_info = self.gen_expr(&if_stmt.cond);
-
-        if expr_info.var_type.type_name != "bool" {
-            panic!("if statement condition does not evaluate to boolean");
-        }
-        // conditional jump to consequent code, otherwise fallthrough
-        // consequent code has not be created yet, so fill in arg2 later
-        let mut if_val = Value {
-            id: self.id_store.get_val(),
-            op: Op::IF,
-            arg1: Some(ValueType::ID(expr_info.code.last().unwrap().id)),
-            arg2: None,
-        };
-        // a jmp statement that will jump after the consequent code
-        // consequent code has not been created yet, fill in the subsequent id later
-        let mut goto_end = Value {
-            id: self.id_store.get_val(),
-            op: Op::GOTO,
-            arg1: None,
-            arg2: None,
-        };
-        let mut alternate_code = Vec::new();
-        if let Some(alternate) = &if_stmt.alternate {
-            alternate_code.append(&mut self.gen_stmt(&alternate));
-            // id should be updated so that if we have if else statements
-            // then the goto from the nested if statement will jump to
-            // this goto instruction, chaining until it is after the
-            // entire if statement. This happens because goto_end jumps to
-            // the id after the generated if statement. Updating here makes this
-            // goto the id after the nested if statement
-            goto_end.id = self.id_store.get_val();
-        }
-
-        let mut consequent_code = self.gen_stmt(&if_stmt.consequent);
-
-        if_val.arg2 = Some(ValueType::ID(consequent_code.first().unwrap().id));
-        // NOTE: the jump target we are putting here does not exist yet.
-        // maybe a round of dead code elimination will be necessary to ensure
-        // the output compiled code is correct.
-        goto_end.arg1 = Some(ValueType::ID(self.id_store.next_val()));
-
-        code.append(&mut expr_info.code);
-        code.push(if_val);
-        code.append(&mut alternate_code);
-        code.push(goto_end);
-        code.append(&mut consequent_code);
-    }
-
-    fn gen_ret_stmt(&mut self, expr: &Expr) -> Vec<Value> {
-        let mut code = Vec::new();
-        let mut expr_info = self.gen_expr(expr);
-        code.append(&mut expr_info.code);
-        code.push(Value {
-            id: self.id_store.get_val(),
-            op: Op::RET_VAL,
-            arg1: Some(ValueType::ID(expr_info.id)),
-            arg2: None,
-        });
-        code.push(Value {
-            id: self.id_store.get_val(),
-            op: Op::RET,
-            arg1: None,
-            arg2: None,
-        });
-
-        code
-    }
-
-    fn gen_for_stmt(&mut self, for_stmt: &For) -> Vec<Value> {
-        let mut code = Vec::new();
-
-        self.scopes.push(SymbolTable::new());
-        // Precondition is execute once
-        let mut pre_code = Vec::new();
-        if let Some(node) = &for_stmt.pre {
-            match *node.clone() {
-                Node::Declaration(decl) => match decl {
-                    Declaration::Variable(var_decl) => {
-                        pre_code.append(&mut self.gen_var_decl(&var_decl))
-                    }
-                    _ => panic!("expected variable declaration in for"),
-                },
-                Node::Statement(stmt) => match stmt {
-                    Stmt::ExprStmt(expr) => {
-                        pre_code.append(&mut self.gen_expr(&expr).code)
-                    }
-                    _ => panic!("expected expression statement in for"),
-                },
-                _ => panic!("expected variable declaration or expression!"),
-            }
-        }
-
-        // Creating a jump to jump to the condition
-        let mut jmp = Value {
-            id: self.id_store.get_val(),
-            op: Op::GOTO,
-            arg1: None,
-            arg2: None,
-        };
-
-        let mut loop_body = match *for_stmt.block.clone() {
-            Stmt::BlockStmt(block) => self.gen_block_stmt(&block),
-            _ => panic!("expected a block statement for for loop body"),
-        };
-
-        let mut post_expr_code = Vec::new();
-        if let Some(expr) = &for_stmt.post {
-            // post condition is executed after loop body on every iteration
-            post_expr_code.append(&mut self.gen_expr(&expr).code);
-        }
-
-        let mut cond_expr_code = self.gen_expr(&for_stmt.cond).code;
-        self.scopes.pop();
-        code.append(&mut pre_code);
-        jmp.arg1 = Some(ValueType::ID(cond_expr_code.first().unwrap().id));
-        code.push(jmp);
-        let val = Value {
-            id: self.id_store.get_val(),
-            op: Op::IF,
-            arg1: Some(ValueType::ID(cond_expr_code.last().unwrap().id)),
-            arg2: Some(ValueType::ID(loop_body.first().unwrap().id)),
-        };
-        code.append(&mut loop_body);
-        code.append(&mut post_expr_code);
-        code.append(&mut cond_expr_code);
-        code.push(val);
-
-        code
-    }
-
-    fn gen_expr(&mut self, f: &mut Function, expr: &Expr) -> ExprInfo {
-        let mut code = Vec::new();
-        let var_type: VariableType;
-        match expr {
-            Expr::Identifier(ident) => {
-                let var_info = self.get_var_all_scopes(&ident.name).unwrap();
-                ExprInfo {
-                    end: var_info.id,
-                    code,
-                    var_type: var_info.var_type.clone(),
-                }
-            }
-            Expr::Number(n) => {
-                let val = Value {
-                    id: self.id_store.get_val(),
-                    op: Op::CONST,
-                    arg1: Some(ValueType::CONST(*n)),
-                    arg2: None,
-                };
-                code.push(val);
-                var_type = VariableType {
-                    type_name: String::from("u64"),
-                    pointer: false,
-                    array: false,
-                    array_size: 0,
-                };
-                ExprInfo {
-                    end: code.last().unwrap().id,
-                    code,
-                    var_type,
-                }
-            }
-            Expr::Prefix(prefix) => self.gen_prefix_expr(prefix),
-            Expr::Infix(infix) => self.gen_infix_expr(infix),
-            _ => panic!("not a valid expression for gen"),
-        }
-    }
-
-    fn gen_prefix_expr(&mut self, prefix: &PrefixExpr) -> ExprInfo {
-        let mut code = Vec::new();
-        match prefix.op {
-            Token::DASH => {
-                let mut expr_info = self.gen_expr(&prefix.operand);
-                code.append(&mut expr_info.code);
-                let val = Value {
-                    id: self.id_store.get_val(),
-                    op: Op::NEG,
-                    arg1: Some(ValueType::ID(expr_info.id)),
-                    arg2: None,
-                };
-                code.push(val);
-                ExprInfo {
-                    end: code.last().unwrap().id,
-                    code,
-                    var_type: expr_info.var_type,
-                }
-            }
-            _ => panic!("not a valid prefix operator!"),
-        }
-    }
-
-    fn gen_infix_expr(&mut self, infix: &InfixExpr) -> ExprInfo {
-        let mut code = Vec::new();
-        let mut expr_info_left = self.gen_expr(&infix.left);
-        let mut expr_info_right = self.gen_expr(&infix.right);
-        if expr_info_left.var_type.type_name != expr_info_right.var_type.type_name {
-            panic!("type mismatch for {}", infix.op);
-        }
-        let op = match infix.op {
-            Token::ASSIGN => {
-                // assignment is handled different than all the other cases
-                // check that an ident is on the left side
-                // check that the types on both sides match
-                let expr = *infix.left.clone();
-                if let Expr::Identifier(ident) = expr {
-                    // check that the variable is defined
-                    let mut var_info = self
-                        .get_var_all_scopes(&ident)
-                        .expect(&format!("{} is not defined", ident))
-                        .clone();
-                    code.append(&mut expr_info_right.code);
-
-                    // update the variable in the symbol table
-                    var_info.id = code.last().unwrap().id;
-                    self.update_variable(&ident, var_info);
-                    return ExprInfo {
-                        end: code.last().unwrap().id,
-                        code,
-                        var_type: expr_info_left.var_type,
-                    };
-                } else {
-                    panic!("left side of assignment is not a variable");
-                }
-            }
-            Token::PLUS => Op::ADD,
-            Token::ASTERISK => Op::MULT,
-            Token::DASH => Op::SUB,
-            Token::SLASH => Op::DIV,
-            Token::LT => Op::LT,
-            Token::GT => Op::GT,
-            Token::LEQ => Op::LEQ,
-            Token::GEQ => Op::GEQ,
-            Token::EQ => Op::EQ,
-            Token::NEQ => Op::NEQ,
-            _ => panic!("not a valid binary operator"),
-        };
-        // ensure the types of each side of the binop are compatible with the op
-        if !valid_binop_and_type(&op, &expr_info_left.var_type.type_name) {
-            // let err = format!("left expr type {} not compatible with {}", expr_info_left.var_type.ident, op.to_string());
-            panic!("op and type mismatch for left expr");
-        }
-        if !valid_binop_and_type(&op, &expr_info_right.var_type.type_name) {
-            // let err = format!("left expr type {} not compatible with {}", expr_info_left.var_type.ident, op.to_string());
-            panic!("op and type mismatch for right expr");
-        }
-        // TODO: for numeric types, resolve the size and signedness of the type to use
-        // instead of just taking the left ones type for the type of the result
-        let var_type = match &op {
-            Op::ADD | Op::MULT | Op::SUB | Op::DIV => expr_info_left.var_type,
-            Op::LT | Op::GT | Op::LEQ | Op::GEQ | Op::EQ | Op::NEQ => VariableType {
-                type_name: String::from("bool"),
-                pointer: false,
-                array: false,
-                array_size: 0,
-            },
-            _ => panic!("not a valid binop"),
-        };
-
-        code.append(&mut expr_info_left.code);
-        code.append(&mut expr_info_right.code);
-
-        let val = Value {
-            id: self.id_store.get_val(),
+    fn new_value(&mut self, bbid: BlockId, op: Op, args: Vec<ValueId>) -> Rc<RefCell<Value>> {
+        let value = Rc::new(RefCell::new(Value {
+            id: self.next_vid(),
             op,
-            arg1: Some(ValueType::ID(expr_info_left.id)),
-            arg2: Some(ValueType::ID(expr_info_right.id)),
+            args,
+            block_id: self.bbid,
+        }));
+        let bb = self
+            .fns
+            .get_mut(&self.fid)
+            .unwrap()
+            .blocks
+            .get_mut(&bbid)
+            .unwrap();
+        bb.code.push(Rc::clone(&value));
+        value
+    }
+
+    fn write_variable(&mut self, var: u64, block: BlockId, val: ValueId) {
+        self.current_def.insert((var, block), val);
+    }
+
+    fn replace_value(&mut self, f: &mut SSAFunction, old: ValueId, new: ValueId) -> Vec<ValueId> {
+        let mut replaced = Vec::new();
+        // TODO: REWRITE THIS FUNCTION
+        replaced
+    }
+
+    fn current_function(&mut self) -> &mut SSAFunction {
+        self.fns.get_mut(&self.fid).unwrap()
+    }
+
+    fn remove_trivial_phi(&mut self, f: &mut SSAFunction, phi_id: u64) -> ValueId {
+        let mut same: Option<u64> = None;
+        let phi = f
+            .values
+            .get_mut(&phi_id)
+            .unwrap_or_else(|| panic!("Phi {} not found", phi_id));
+        for op in phi.borrow().args.iter() {
+            if let Some(x) = same {
+                // if self-referencing or the same repeated value
+                if *op == x || *op == phi_id {
+                    continue;
+                }
+                return phi_id;
+            }
+            same = Some(*op);
+        }
+        match same {
+            Some(x) => {
+                // Replace all instances of the phi with the arg since it is a trivial phi
+                let replaced = self.replace_value(f, phi_id, x);
+                replaced.iter().for_each(|id| {
+                    let val = f
+                        .values
+                        .get(&id)
+                        .unwrap_or_else(|| panic!("Value {} does not exist!", id));
+                    if val.borrow().op == Op::PHI {
+                        self.remove_trivial_phi(f, *id);
+                    }
+                });
+                x
+            }
+            None => {
+                // this op is unreachable or in the start block
+                // mark it as dead code to be eliminated
+                phi.borrow_mut().op = Op::DEAD;
+                phi.borrow().id
+            }
+        }
+    }
+
+    fn add_phi_operands(&mut self, var_id: u64, val_id: ValueId) -> ValueId {
+        let phi = self.current_function().values.get(&val_id).unwrap();
+        let block_id = phi.borrow().block_id;
+        let block = self.current_function().blocks.get(&block_id).unwrap();
+        let mut operands = Vec::new();
+        for pred in block.preds.clone().iter() {
+            operands.push(self.read_variable(var_id, *pred)); 
+        }
+        0
+    }
+
+    fn read_variable_recursive(&mut self, var_id: u64, bbid: BlockId) -> ValueId {
+        let mut value_id: ValueId;
+        let block = self
+            .current_function()
+            .blocks
+            .get(&bbid)
+            .unwrap_or_else(|| panic!("block {} doesn't exist!", bbid));
+
+        if !block.sealed {
+            value_id = self.new_value(bbid, Op::PHI, Vec::new()).borrow().id;
+            self.incomplete_phis.insert((bbid, var_id), value_id);
+        } else if block.preds.len() == 1 {
+            let pred = block.preds[0];
+            value_id = self.read_variable(var_id, pred);
+        } else {
+            value_id = self.new_value(bbid, Op::PHI, Vec::new()).borrow().id;
+            self.write_variable(var_id, bbid, value_id);
+            value_id = self.add_phi_operands(var_id, value_id);
+        }
+        self.write_variable(var_id, bbid, value_id);
+        value_id
+    }
+
+    fn read_variable(&mut self, var: u64, bbid: BlockId) -> ValueId {
+        match self.current_def.get(&(var, bbid)) {
+            Some(val) => *val,
+            None => self.read_variable_recursive(var, bbid),
+        }
+    }
+
+    fn seal_block(&mut self, f: &mut SSAFunction, block_id: BlockId) {
+        let phis: Vec<(u64, ValueId)> = self
+            .incomplete_phis
+            .iter()
+            .filter(|(key, _)| key.0 == block_id)
+            .map(|(key, val)| (key.1, *val))
+            .collect();
+        for (var_id, val) in phis {
+            self.add_phi_operands(var_id, val);
+        }
+        let block = f
+            .blocks
+            .get_mut(&block_id)
+            .unwrap_or_else(|| panic!("block {} does not exist!", block_id));
+        block.sealed = true;
+    }
+
+    pub fn gen_ssa(&mut self, ast: &Node) {
+        if let Node::Program(decls) = ast {
+            decls.iter().for_each(|decl| match decl {
+                Declaration::FUNCTION(fn_decl) => {
+                    let mut f = SSAFunction::new(self.next_fid(), fn_decl.f.name.clone());
+                    let bb = BasicBlock::new(self.next_bbid(), f.id);
+                    f.blocks.insert(bb.id, bb);
+                    self.fns.insert(f.id, f);
+                    self.gen_stmt(&fn_decl.block_stmt);
+                }
+                _ => (),
+            });
         };
-        code.push(val);
-        ExprInfo {
-            end: code.last().unwrap().id,
-            code,
-            var_type,
+    }
+
+    pub fn gen_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::FOR(for_stmt) => (),
+            Stmt::IF(if_stmt) => (),
+            Stmt::RETURN(expr) => {
+                let expr_id = self.gen_expr(&expr);
+                self.new_value(self.bbid, Op::RET_VAL, vec![expr_id]);
+                self.new_value(self.bbid, Op::RET, Vec::new());
+            }
+            Stmt::EXPR(expr) => (),
+            Stmt::VAR(var_decl) => {}
+            Stmt::BLOCK(block) => {
+                block.stmts.iter().for_each(|stmt| self.gen_stmt(&stmt));
+            }
+        }
+    }
+
+    pub fn gen_expr(&mut self, expr: &Expr) -> ValueId {
+        match expr {
+            Expr::IDENT(ident) => match &ident.sym {
+                Some(x) => match x {
+                    Symbol::VARIABLE(var) => {
+                        self.read_variable(var.id.get().unwrap(), self.bbid)
+                    }
+                    _ => panic!("symbol is not variable!"),
+                },
+                None => panic!("No symbol found!"),
+            },
+            Expr::PREFIX(prefix) => {
+                let expr_id = self.gen_expr(&prefix.operand);
+                match prefix.op {
+                    Token::DASH => self.new_value(self.bbid, Op::NEG, vec![expr_id]).borrow().id,
+                    Token::ASTERISK => panic!("Dereferencing not implemented yet!"),
+                    Token::AMPERSAND => panic!("Referencing not implemented yet!"),
+                    _ => panic!("Not a valid prefix operator!"),
+                }
+            }
+            Expr::INFIX(infix) => {
+                let left_id = self.gen_expr(&infix.left);
+                let right_id = self.gen_expr(&infix.right);
+                match infix.op {
+                    Token::PLUS => self.new_value(self.bbid, Op::ADD, vec![left_id, right_id]).borrow().id,
+                    Token::DASH => self.new_value(self.bbid, Op::SUB, vec![left_id, right_id]).borrow().id,
+                    Token::SLASH => self.new_value(self.bbid, Op::DIV, vec![left_id, right_id]).borrow().id,
+                    Token::ASTERISK => self.new_value(self.bbid, Op::MULT, vec![left_id, right_id]).borrow().id,
+                    _ => panic!("Not a valid infix operator!"),
+                }
+            }
+            Expr::CALL(_call) => panic!("Call not impemented yet!"),
+            Expr::BOOL(b) => self.new_value(self.bbid, Op::CONST, vec![if *b { 1u64 } else { 0u64 }]).borrow().id,
+            Expr::CONSTANT(c) => self.new_value(self.bbid, Op::CONST, vec![*c]).borrow().id,
         }
     }
 }

@@ -109,7 +109,7 @@ impl Parser {
             params: Vec::new(),
             results: Vec::new(),
         };
-        Declaration::FUNCTION(FunctionDecl { f: Rc::new(f), block })
+        Declaration::FUNCTION(FunctionDecl { f: Rc::new(f), block_stmt: block })
     }
 
     fn parse_var_decl(&mut self, global: bool) -> Declaration {

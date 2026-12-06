@@ -109,7 +109,7 @@ impl Display for Node {
 #[derive(Clone, Debug)]
 pub struct FunctionDecl {
     pub f: Rc<Function>,
-    pub block: Stmt,
+    pub block_stmt: Stmt,
 }
 
 #[derive(Clone, Debug)]
@@ -138,7 +138,7 @@ impl Declaration {
                 let params: Vec<String> = func.f.params.iter().map(|p| p.to_string()).collect();
                 let results: Vec<String> = func.f.results.iter().map(|r| r.to_string()).collect();
                 writeln!(f, "Function {} ${} ({}) -> ({})", func.f.name, id, params.join(", "), results.join(", "))?;
-                func.block.fmt_tree(f, depth + 1)
+                func.block_stmt.fmt_tree(f, depth + 1)
             }
             Self::VAR(var_decl) => fmt_var_decl(var_decl, f, depth),
         }

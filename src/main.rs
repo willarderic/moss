@@ -3,7 +3,7 @@ mod lexer;
 mod parser;
 mod symbol_table;
 mod resolver;
-// mod compiler;
+mod compiler;
 
 use std::env;
 use std::fs;
@@ -11,7 +11,7 @@ use std::fs;
 use crate::lexer::lex;
 use crate::parser::Parser;
 use crate::resolver::Resolver;
-// use crate::compiler::Compiler;
+use crate::compiler::Compiler;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -40,4 +40,8 @@ fn main() {
     resolver.resolve(&mut ast);
     println!("------------ Resolv Output ------------");
     println!("{}", ast);
+    println!("------------ Compiler Output ------------");
+    let mut compiler = Compiler::new();
+    compiler.gen_ssa(&ast);
+    println!("{}", compiler);
 }
