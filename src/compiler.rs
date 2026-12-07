@@ -18,37 +18,21 @@ enum Op {
     CONST,
     COPY,
     // arithmetic ops
-    #[strum(to_string = "-")]
     NEG,
-    #[strum(to_string = "+")]
     ADD,
-    #[strum(to_string = "*")]
     MULT,
-    #[strum(to_string = "-")]
     SUB,
-    #[strum(to_string = "/")]
     DIV,
     // logic ops
-    #[strum(to_string = "~")]
-    NOT,
-    #[strum(to_string = "&")]
     AND,
-    #[strum(to_string = "|")]
     OR,
-    #[strum(to_string = "^")]
     XOR,
     // relops
-    #[strum(to_string = "<")]
     LT,
-    #[strum(to_string = ">")]
     GT,
-    #[strum(to_string = "<=")]
     LEQ,
-    #[strum(to_string = ">=")]
     GEQ,
-    #[strum(to_string = "==")]
     EQ,
-    #[strum(to_string = "!=")]
     NEQ,
     GOTO,
     IF,
@@ -88,7 +72,7 @@ impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let mut s = format!("v{} = {}", self.id, self.op);
         for v in &self.args {
-            s = format!("{} {}", s, v);
+            s = format!("{} v{}", s, v);
         }
         write!(f, "{}", s)
     }
@@ -142,15 +126,16 @@ impl BasicBlock {
 
 impl Display for BasicBlock {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        write!(f, "{} [{}]:\n", self.id, self.block_type).unwrap();
-        write!(f, "Predecessors: ").unwrap();
+        write!(f, "b{} [{}]:\n", self.id, self.block_type).unwrap();
+        write!(f, "preds: ")?;
         self.preds
             .iter()
-            .for_each(|bb| write!(f, "{} ", bb).unwrap());
-        write!(f, "Successors: ").unwrap();
-        self.succs
+            .for_each(|bb| write!(f, "b{} ", bb).unwrap());
+        write!(f, "\nsuccs: ")?;
+            self.succs
             .iter()
-            .for_each(|bb| write!(f, "{} ", bb).unwrap());
+            .for_each(|bb| write!(f, "b{} ", bb).unwrap());
+        write!(f, "\n")?;
         self.code
             .iter()
             .for_each(|val| write!(f, "\t{}\n", val.borrow()).unwrap());
@@ -180,6 +165,9 @@ impl SSAFunction {
 impl Display for SSAFunction {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         write!(f, "{}:\n", self.name).unwrap();
+        for (_, bb) in self.blocks.iter() {
+            write!(f, "{}", bb)?;
+        }
         Ok(())
     }
 }
@@ -238,11 +226,12 @@ impl Compiler {
             id: self.next_vid(),
             op,
             args,
-            block_id: self.bbid,
+            block_id: bbid,
         }));
+        let fid = self.current_function().id;
         let bb = self
             .fns
-            .get_mut(&self.fid)
+            .get_mut(&fid)
             .unwrap()
             .blocks
             .get_mut(&bbid)
@@ -251,26 +240,36 @@ impl Compiler {
         value
     }
 
-    fn write_variable(&mut self, var: u64, block: BlockId, val: ValueId) {
-        self.current_def.insert((var, block), val);
+    fn write_variable(&mut self, var_id: u64, bbid: BlockId, val: ValueId) {
+        self.current_def.insert((var_id, bbid), val);
     }
 
-    fn replace_value(&mut self, f: &mut SSAFunction, old: ValueId, new: ValueId) -> Vec<ValueId> {
-        let mut replaced = Vec::new();
-        // TODO: REWRITE THIS FUNCTION
-        replaced
+    fn replace_value(&mut self, old: ValueId, new: ValueId) -> Vec<ValueId> {
+        self.current_function()
+            .values
+            .iter_mut()
+            .map(|(_, val)| val)
+            .filter(|val| {
+                let mut replaced = false;
+                for arg in val.borrow_mut().args.iter_mut() {
+                    if *arg == old {
+                        replaced = true;
+                        *arg = new;
+                    }
+                }
+                replaced
+            })
+            .map(|val| val.borrow().id)
+            .collect()
     }
 
     fn current_function(&mut self) -> &mut SSAFunction {
-        self.fns.get_mut(&self.fid).unwrap()
+        self.fns.get_mut(&(self.fid - 1)).unwrap()
     }
 
-    fn remove_trivial_phi(&mut self, f: &mut SSAFunction, phi_id: u64) -> ValueId {
+    fn remove_trivial_phi(&mut self, phi_id: u64) -> ValueId {
         let mut same: Option<u64> = None;
-        let phi = f
-            .values
-            .get_mut(&phi_id)
-            .unwrap_or_else(|| panic!("Phi {} not found", phi_id));
+        let phi = self.current_function().values.get_mut(&phi_id).unwrap();
         for op in phi.borrow().args.iter() {
             if let Some(x) = same {
                 // if self-referencing or the same repeated value
@@ -282,19 +281,16 @@ impl Compiler {
             same = Some(*op);
         }
         match same {
-            Some(x) => {
+            Some(new_id) => {
                 // Replace all instances of the phi with the arg since it is a trivial phi
-                let replaced = self.replace_value(f, phi_id, x);
-                replaced.iter().for_each(|id| {
-                    let val = f
-                        .values
-                        .get(&id)
-                        .unwrap_or_else(|| panic!("Value {} does not exist!", id));
+                let replaced = self.replace_value(phi_id, new_id);
+                for id in replaced.iter() {
+                    let val = self.current_function().values.get(&id).unwrap();
                     if val.borrow().op == Op::PHI {
-                        self.remove_trivial_phi(f, *id);
+                        self.remove_trivial_phi(*id);
                     }
-                });
-                x
+                }
+                new_id
             }
             None => {
                 // this op is unreachable or in the start block
@@ -308,12 +304,13 @@ impl Compiler {
     fn add_phi_operands(&mut self, var_id: u64, val_id: ValueId) -> ValueId {
         let phi = self.current_function().values.get(&val_id).unwrap();
         let block_id = phi.borrow().block_id;
+        let phi_id = phi.borrow().id;
         let block = self.current_function().blocks.get(&block_id).unwrap();
         let mut operands = Vec::new();
         for pred in block.preds.clone().iter() {
-            operands.push(self.read_variable(var_id, *pred)); 
+            operands.push(self.read_variable(var_id, *pred));
         }
-        0
+        self.remove_trivial_phi(phi_id)
     }
 
     fn read_variable_recursive(&mut self, var_id: u64, bbid: BlockId) -> ValueId {
@@ -365,70 +362,117 @@ impl Compiler {
 
     pub fn gen_ssa(&mut self, ast: &Node) {
         if let Node::Program(decls) = ast {
-            decls.iter().for_each(|decl| match decl {
-                Declaration::FUNCTION(fn_decl) => {
-                    let mut f = SSAFunction::new(self.next_fid(), fn_decl.f.name.clone());
-                    let bb = BasicBlock::new(self.next_bbid(), f.id);
-                    f.blocks.insert(bb.id, bb);
-                    self.fns.insert(f.id, f);
-                    self.gen_stmt(&fn_decl.block_stmt);
+            for decl in decls.iter() {
+                match decl {
+                    Declaration::FUNCTION(fn_decl) => {
+                        let mut f = SSAFunction::new(self.next_fid(), fn_decl.f.name.clone());
+                        let bb = BasicBlock::new(self.next_bbid(), f.id);
+                        let bbid = bb.id;
+                        f.blocks.insert(bb.id, bb);
+                        self.fns.insert(f.id, f);
+                        self.gen_stmt(&fn_decl.block_stmt, bbid);
+                    }
+                    _ => (),
                 }
-                _ => (),
-            });
-        };
-    }
-
-    pub fn gen_stmt(&mut self, stmt: &Stmt) {
-        match stmt {
-            Stmt::FOR(for_stmt) => (),
-            Stmt::IF(if_stmt) => (),
-            Stmt::RETURN(expr) => {
-                let expr_id = self.gen_expr(&expr);
-                self.new_value(self.bbid, Op::RET_VAL, vec![expr_id]);
-                self.new_value(self.bbid, Op::RET, Vec::new());
-            }
-            Stmt::EXPR(expr) => (),
-            Stmt::VAR(var_decl) => {}
-            Stmt::BLOCK(block) => {
-                block.stmts.iter().for_each(|stmt| self.gen_stmt(&stmt));
             }
         }
     }
 
-    pub fn gen_expr(&mut self, expr: &Expr) -> ValueId {
+    pub fn gen_stmt(&mut self, stmt: &Stmt, bbid: BlockId) {
+        match stmt {
+            Stmt::FOR(for_stmt) => (),
+            Stmt::IF(if_stmt) => (),
+            Stmt::RETURN(expr) => {
+                let expr_id = self.gen_expr(&expr, bbid);
+                self.new_value(bbid, Op::RET_VAL, vec![expr_id]);
+                self.new_value(bbid, Op::RET, Vec::new());
+            }
+            Stmt::EXPR(expr) => {
+                self.gen_expr(&expr, bbid);
+            }
+            Stmt::VAR(var_decl) => {
+                let expr_id = match &var_decl.value {
+                    Some(expr) => self.gen_expr(expr, bbid),
+                    None => self.new_value(bbid, Op::CONST, vec![0]).borrow().id,
+                };
+                self.write_variable(var_decl.var.id.get().unwrap(), bbid, expr_id);
+            }
+            Stmt::BLOCK(block) => {
+                for stmt in block.stmts.iter() {
+                    self.gen_stmt(&stmt, bbid);
+                }
+            }
+        }
+    }
+
+    pub fn gen_expr(&mut self, expr: &Expr, bbid: BlockId) -> ValueId {
         match expr {
             Expr::IDENT(ident) => match &ident.sym {
                 Some(x) => match x {
-                    Symbol::VARIABLE(var) => {
-                        self.read_variable(var.id.get().unwrap(), self.bbid)
-                    }
+                    Symbol::VARIABLE(var) => self.read_variable(var.id.get().unwrap(), bbid),
                     _ => panic!("symbol is not variable!"),
                 },
                 None => panic!("No symbol found!"),
             },
             Expr::PREFIX(prefix) => {
-                let expr_id = self.gen_expr(&prefix.operand);
+                let expr_id = self.gen_expr(&prefix.operand, bbid);
                 match prefix.op {
-                    Token::DASH => self.new_value(self.bbid, Op::NEG, vec![expr_id]).borrow().id,
+                    Token::DASH => {
+                        self.new_value(bbid, Op::NEG, vec![expr_id])
+                            .borrow()
+                            .id
+                    }
                     Token::ASTERISK => panic!("Dereferencing not implemented yet!"),
                     Token::AMPERSAND => panic!("Referencing not implemented yet!"),
                     _ => panic!("Not a valid prefix operator!"),
                 }
             }
             Expr::INFIX(infix) => {
-                let left_id = self.gen_expr(&infix.left);
-                let right_id = self.gen_expr(&infix.right);
+                let left_id = self.gen_expr(&infix.left, bbid);
+                let right_id = self.gen_expr(&infix.right, bbid);
                 match infix.op {
-                    Token::PLUS => self.new_value(self.bbid, Op::ADD, vec![left_id, right_id]).borrow().id,
-                    Token::DASH => self.new_value(self.bbid, Op::SUB, vec![left_id, right_id]).borrow().id,
-                    Token::SLASH => self.new_value(self.bbid, Op::DIV, vec![left_id, right_id]).borrow().id,
-                    Token::ASTERISK => self.new_value(self.bbid, Op::MULT, vec![left_id, right_id]).borrow().id,
+                    Token::PLUS => {
+                        self.new_value(bbid, Op::ADD, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::DASH => {
+                        self.new_value(bbid, Op::SUB, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::SLASH => {
+                        self.new_value(bbid, Op::DIV, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::ASTERISK => {
+                        self.new_value(bbid, Op::MULT, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::ASSIGN => {
+                        if let Expr::IDENT(ident) = infix.left.as_ref() {
+                            if let Some(Symbol::VARIABLE(var)) = &ident.sym {
+                                self.write_variable(var.id.get().unwrap(), bbid, right_id);
+                            } else {
+                                panic!("Assignment target is not a variable!");
+                            }
+                        } else {
+                            panic!("Expected a identifier for assignment!");
+                        }
+                        right_id
+                    }
                     _ => panic!("Not a valid infix operator!"),
                 }
             }
             Expr::CALL(_call) => panic!("Call not impemented yet!"),
-            Expr::BOOL(b) => self.new_value(self.bbid, Op::CONST, vec![if *b { 1u64 } else { 0u64 }]).borrow().id,
-            Expr::CONSTANT(c) => self.new_value(self.bbid, Op::CONST, vec![*c]).borrow().id,
+            Expr::BOOL(b) => {
+                self.new_value(bbid, Op::CONST, vec![if *b { 1u64 } else { 0u64 }])
+                    .borrow()
+                    .id
+            }
+            Expr::CONSTANT(c) => self.new_value(bbid, Op::CONST, vec![*c]).borrow().id,
         }
     }
 }
