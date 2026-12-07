@@ -72,7 +72,11 @@ impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let mut s = format!("v{} = {}", self.id, self.op);
         for v in &self.args {
-            s = format!("{} v{}", s, v);
+            if self.op == Op::CONST {
+                s = format!("{} {}", s, v)
+            } else {
+                s = format!("{} v{}", s, v);
+            }
         }
         write!(f, "{}", s)
     }
