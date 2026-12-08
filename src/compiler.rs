@@ -64,16 +64,22 @@ enum Op {
 pub struct Value {
     id: ValueId,
     op: Op,
-    args: Vec<ValueId>,
+    args: Vec<u64>,
     block_id: BlockId,
 }
 
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let mut s = format!("v{} = {}", self.id, self.op);
-        for v in &self.args {
+        for (i, v) in self.args.iter().enumerate() {
             if self.op == Op::CONST {
-                s = format!("{} {}", s, v)
+                s = format!("{} {}", s, v);
+            } else if self.op == Op::IF {
+                if i == 0 {
+                    s = format!("{} v{}", s, v);
+                } else {
+                    s = format!("{} b{}", s, v);
+                }
             } else {
                 s = format!("{} v{}", s, v);
             }
@@ -105,6 +111,9 @@ impl Display for BlockType {
 pub struct BasicBlock {
     pub id: BlockId,
     pub preds: Vec<BlockId>,
+    // Order of succs determines which block the
+    // last SSA instruction goes to. succ[0] = true condition
+    // succ[1] = false condition.
     pub succs: Vec<BlockId>,
     pub code: Vec<Rc<RefCell<Value>>>,
     pub block_type: BlockType,
@@ -130,20 +139,19 @@ impl BasicBlock {
 
 impl Display for BasicBlock {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        write!(f, "b{} [{}]:\n", self.id, self.block_type).unwrap();
-        write!(f, "preds: ")?;
-        self.preds
-            .iter()
-            .for_each(|bb| write!(f, "b{} ", bb).unwrap());
-        write!(f, "\nsuccs: ")?;
-            self.succs
-            .iter()
-            .for_each(|bb| write!(f, "b{} ", bb).unwrap());
-        write!(f, "\n")?;
-        self.code
-            .iter()
-            .for_each(|val| write!(f, "\t{}\n", val.borrow()).unwrap());
-        Ok(())
+        let mut s = format!("\n  b{} [{}]:\n     <-", self.id, self.block_type);
+        for pred in self.preds.iter() {
+            s = format!("{} {}", s, pred);
+        }
+        s = format!("{}\n", s);
+        for v in self.code.iter() {
+            s = format!("{}    {}\n", s, v.borrow());
+        }
+        s = format!("{}     ->", s);
+        for succ in self.succs.iter() {
+            s = format!("{} {}", s, succ);
+        }
+        write!(f, "{}\n", s)
     }
 }
 
@@ -169,8 +177,15 @@ impl SSAFunction {
 impl Display for SSAFunction {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         write!(f, "{}:\n", self.name).unwrap();
-        for (_, bb) in self.blocks.iter() {
-            write!(f, "{}", bb)?;
+        let mut sorted = self
+            .blocks
+            .values()
+            .map(|v| v.id)
+            .clone()
+            .collect::<Vec<_>>();
+        sorted.sort();
+        for bbid in sorted.iter() {
+            write!(f, "{}", self.blocks.get(&bbid).unwrap())?;
         }
         Ok(())
     }
@@ -241,7 +256,18 @@ impl Compiler {
             .get_mut(&bbid)
             .unwrap();
         bb.code.push(Rc::clone(&value));
+        self.current_function()
+            .values
+            .insert(value.borrow().id, Rc::clone(&value));
         value
+    }
+
+    fn connect(&mut self, from: BlockId, to: BlockId) {
+        let bb = self.current_function().blocks.get_mut(&from).unwrap();
+        bb.succs.push(to);
+
+        let bb = self.current_function().blocks.get_mut(&to).unwrap();
+        bb.preds.push(from);
     }
 
     fn write_variable(&mut self, var_id: u64, bbid: BlockId, val: ValueId) {
@@ -284,6 +310,8 @@ impl Compiler {
             }
             same = Some(*op);
         }
+        // Mark the phi as dead since it is trivial
+        phi.borrow_mut().op = Op::DEAD;
         match same {
             Some(new_id) => {
                 // Replace all instances of the phi with the arg since it is a trivial phi
@@ -308,13 +336,14 @@ impl Compiler {
     fn add_phi_operands(&mut self, var_id: u64, val_id: ValueId) -> ValueId {
         let phi = self.current_function().values.get(&val_id).unwrap();
         let block_id = phi.borrow().block_id;
-        let phi_id = phi.borrow().id;
         let block = self.current_function().blocks.get(&block_id).unwrap();
         let mut operands = Vec::new();
         for pred in block.preds.clone().iter() {
             operands.push(self.read_variable(var_id, *pred));
         }
-        self.remove_trivial_phi(phi_id)
+        let phi = self.current_function().values.get(&val_id).unwrap();
+        phi.borrow_mut().args.append(&mut operands);
+        self.remove_trivial_phi(val_id)
     }
 
     fn read_variable_recursive(&mut self, var_id: u64, bbid: BlockId) -> ValueId {
@@ -347,20 +376,17 @@ impl Compiler {
         }
     }
 
-    fn seal_block(&mut self, f: &mut SSAFunction, block_id: BlockId) {
+    fn seal_block(&mut self, bbid: BlockId) {
         let phis: Vec<(u64, ValueId)> = self
             .incomplete_phis
             .iter()
-            .filter(|(key, _)| key.0 == block_id)
+            .filter(|(key, _)| key.0 == bbid)
             .map(|(key, val)| (key.1, *val))
             .collect();
         for (var_id, val) in phis {
             self.add_phi_operands(var_id, val);
         }
-        let block = f
-            .blocks
-            .get_mut(&block_id)
-            .unwrap_or_else(|| panic!("block {} does not exist!", block_id));
+        let block = self.current_function().blocks.get_mut(&bbid).unwrap();
         block.sealed = true;
     }
 
@@ -370,11 +396,15 @@ impl Compiler {
                 match decl {
                     Declaration::FUNCTION(fn_decl) => {
                         let mut f = SSAFunction::new(self.next_fid(), fn_decl.f.name.clone());
-                        let bb = BasicBlock::new(self.next_bbid(), f.id);
+                        let mut bb = BasicBlock::new(self.next_bbid(), f.id);
+                        // entry block has no predecessors
+                        bb.sealed = true;
                         let bbid = bb.id;
                         f.blocks.insert(bb.id, bb);
                         self.fns.insert(f.id, f);
                         self.gen_stmt(&fn_decl.block_stmt, bbid);
+                        let bb = self.current_function().blocks.get_mut(&bbid).unwrap();
+                        bb.filled = true;
                     }
                     _ => (),
                 }
@@ -382,17 +412,145 @@ impl Compiler {
         }
     }
 
-    pub fn gen_stmt(&mut self, stmt: &Stmt, bbid: BlockId) {
+    pub fn gen_stmt(&mut self, stmt: &Stmt, bbid: BlockId) -> BlockId {
         match stmt {
-            Stmt::FOR(for_stmt) => (),
-            Stmt::IF(if_stmt) => (),
+            Stmt::FOR(for_stmt) => {
+                // The loop need at least 5 separate blocks
+                //  - current -> current block for precondition
+                //  - entry -> the block containing the condition. Target for continues w/o post
+                //  condition
+                //  - body -> block containing loop body and whatever other blocks come from the
+                //  body
+                //  - latch -> block containing the post condition, target for continues.
+                //  - exit -> the block that continues after the loop is done, target for breaks
+                if let Some(stmt) = &for_stmt.pre {
+                    // No new blocks are created since the precondition
+                    // can only be an assignment
+                    // precondition is run once, so just add it to current block
+                    let _ = self.gen_stmt(&stmt, bbid);
+                }
+                // ENTRY BLOCK, don't SEAL until later loop is done
+                let entry = BasicBlock::new(self.next_bbid(), self.current_function().id);
+                let entry_id = entry.id;
+                self.current_function().blocks.insert(entry_id, entry);
+                // current -> entry
+                self.connect(bbid, entry_id);
+                let expr_id = self.gen_expr(&for_stmt.cond, entry_id);
+
+                // EXIT BLOCK, don't seal until breaks are resolved
+                let exit = BasicBlock::new(self.next_bbid(), self.current_function().id);
+                let exit_id = exit.id;
+                self.current_function().blocks.insert(exit_id, exit);
+                // Do nothing with the value
+                let _ = self.new_value(entry_id, Op::IF, vec![expr_id]);
+
+                let body = BasicBlock::new(self.next_bbid(), self.current_function().id);
+                let body_id = body.id;
+                self.current_function().blocks.insert(body_id, body);
+
+                // Need this id for the loop context passed into gen_stmt. Grab latch's id here if
+                // a latch block will exist.
+                let target_id = if for_stmt.post.is_some() { self.next_bbid() } else { entry_id };
+                
+                let final_body_id = self.gen_stmt(&for_stmt.block, body_id);
+
+                // Connect entry to body
+                self.connect(entry_id, body_id);
+                self.seal_block(final_body_id);
+
+                if let Some(post) = &for_stmt.post {
+                    let latch = BasicBlock::new(target_id, self.current_function().id);
+                    let latch_id = latch.id;
+                    self.current_function().blocks.insert(latch_id, latch);
+                    // Value here is not important to remember since we just jump to
+                    // entry unconditionally.
+                    let _ = self.gen_expr(&post, latch_id);
+                    self.new_value(latch_id, Op::GOTO, Vec::new()); 
+                    // body -> latch
+                    self.connect(final_body_id, latch_id);
+                    // latch -> body
+                    self.connect(latch_id, entry_id);
+                    self.seal_block(latch_id);
+                } else {
+                    // If no post condition, just return to the 
+                    // entry block
+                    self.connect(final_body_id, entry_id); 
+                }
+
+                // Do the connection after the loop body connection
+                self.connect(entry_id, exit_id);
+                self.seal_block(entry_id);
+
+                exit_id 
+            }
+            Stmt::IF(if_stmt) => {
+                // Generate the expression for the condition
+                let expr_id = self.gen_expr(&if_stmt.cond, bbid);
+                // Create a new basic block for the true path
+                let consequent = BasicBlock::new(self.next_bbid(), self.current_function().id);
+
+                // insert the consequent block
+                let con_id = consequent.id;
+                self.current_function().blocks.insert(con_id, consequent);
+
+                // current block -> consequent
+                self.connect(bbid, con_id);
+
+                // Create the end block
+                let end = BasicBlock::new(self.next_bbid(), self.current_function().id);
+                let end_id = end.id;
+                self.current_function().blocks.insert(end.id, end);
+
+                // The Op that does the jump
+                let if_val = self.new_value(bbid, Op::IF, vec![expr_id, con_id]);
+
+                // Generate the code for the consequent block, the final block in the
+                // block statement may not be the one we started with, capture it from the return
+                let con_final_id = self.gen_stmt(&if_stmt.consequent, con_id);
+                // No more predecessors for the consequent
+                self.seal_block(con_id);
+                // create connection for consequent -> end
+                self.connect(con_final_id, end_id);
+
+                // Check if the alternate exists
+                if let Some(alt) = &if_stmt.alternate {
+                    // New alternate block
+                    let alternate = BasicBlock::new(self.next_bbid(), self.current_function().id);
+                    let alt_id = alternate.id;
+                    self.current_function().blocks.insert(alt_id, alternate);
+                    // current block -> alternate
+                    self.connect(bbid, alt_id);
+                    // Generate the code for the alternate
+                    // The id we currently have for the alternate may not be correct if
+                    // it has blocks of its own.
+                    let alt_final_id = self.gen_stmt(&alt, alt_id);
+                    // alternate -> end
+                    self.connect(alt_final_id, end_id);
+
+                    // Insert the alternate and seal
+                    self.seal_block(alt_id);
+                    // Add the alternate block as target for jump
+                    if_val.borrow_mut().args.push(alt_id);
+                } else {
+                    // current block -> end
+                    self.connect(bbid, end_id);
+                    // Add End block as target for jump
+                    if_val.borrow_mut().args.push(end_id);
+                }
+                // Seal end because the predecessors have been created
+                self.seal_block(end_id);
+                // New block going forward is the end block
+                end_id
+            }
             Stmt::RETURN(expr) => {
                 let expr_id = self.gen_expr(&expr, bbid);
                 self.new_value(bbid, Op::RET_VAL, vec![expr_id]);
                 self.new_value(bbid, Op::RET, Vec::new());
+                bbid
             }
             Stmt::EXPR(expr) => {
                 self.gen_expr(&expr, bbid);
+                bbid
             }
             Stmt::VAR(var_decl) => {
                 let expr_id = match &var_decl.value {
@@ -400,11 +558,14 @@ impl Compiler {
                     None => self.new_value(bbid, Op::CONST, vec![0]).borrow().id,
                 };
                 self.write_variable(var_decl.var.id.get().unwrap(), bbid, expr_id);
+                bbid
             }
             Stmt::BLOCK(block) => {
+                let mut new_bbid = bbid;
                 for stmt in block.stmts.iter() {
-                    self.gen_stmt(&stmt, bbid);
+                    new_bbid = self.gen_stmt(&stmt, new_bbid);
                 }
+                new_bbid
             }
         }
     }
@@ -421,41 +582,43 @@ impl Compiler {
             Expr::PREFIX(prefix) => {
                 let expr_id = self.gen_expr(&prefix.operand, bbid);
                 match prefix.op {
-                    Token::DASH => {
-                        self.new_value(bbid, Op::NEG, vec![expr_id])
-                            .borrow()
-                            .id
-                    }
+                    Token::DASH => self.new_value(bbid, Op::NEG, vec![expr_id]).borrow().id,
                     Token::ASTERISK => panic!("Dereferencing not implemented yet!"),
                     Token::AMPERSAND => panic!("Referencing not implemented yet!"),
                     _ => panic!("Not a valid prefix operator!"),
                 }
             }
             Expr::INFIX(infix) => {
-                let left_id = self.gen_expr(&infix.left, bbid);
                 let right_id = self.gen_expr(&infix.right, bbid);
                 match infix.op {
                     Token::PLUS => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::ADD, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
                     Token::DASH => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::SUB, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
                     Token::SLASH => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::DIV, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
                     Token::ASTERISK => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::MULT, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
                     Token::ASSIGN => {
+                        // Don't need to read the left expression because we
+                        // currently only allow it to be an identifier. We also
+                        // don't want to read the value, just write to it
                         if let Expr::IDENT(ident) = infix.left.as_ref() {
                             if let Some(Symbol::VARIABLE(var)) = &ident.sym {
                                 self.write_variable(var.id.get().unwrap(), bbid, right_id);
@@ -466,6 +629,42 @@ impl Compiler {
                             panic!("Expected a identifier for assignment!");
                         }
                         right_id
+                    }
+                    Token::EQ => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
+                        self.new_value(bbid, Op::EQ, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::NEQ => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
+                        self.new_value(bbid, Op::NEQ, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::LT => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
+                        self.new_value(bbid, Op::LT, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::GT => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
+                        self.new_value(bbid, Op::GT, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::GEQ => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
+                        self.new_value(bbid, Op::GEQ, vec![left_id, right_id])
+                            .borrow()
+                            .id
+                    }
+                    Token::LEQ => {
+                        let left_id = self.gen_expr(&infix.left, bbid);
+                        self.new_value(bbid, Op::LEQ, vec![left_id, right_id])
+                            .borrow()
+                            .id
                     }
                     _ => panic!("Not a valid infix operator!"),
                 }

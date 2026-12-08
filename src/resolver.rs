@@ -303,7 +303,11 @@ impl Resolver {
                 if let Some(post) = for_stmt.post.as_mut() {
                     self.resolve_expr(post);
                 }
-                // TODO: resolve the block statement in the for loop!
+                if let Stmt::BLOCK(block) = for_stmt.block.as_mut() {
+                    self.resolve_block_stmt_no_scope(block);
+                } else {
+                    panic!("No body for loop!");
+                }
                 self.end_scope();
             }
             Stmt::IF(if_stmt) => {

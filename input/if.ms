@@ -1,11 +1,13 @@
 fn main() {
 	var x u64 = 20;
 	var y u64 = 10;
+	var z u64;
 	if x > y {
-		return x - y;
+		z = x - y;
 	} else if x < y {
-		return y - x;
+		z = y - x;
 	} else {
-		return 0;
+		z = 0;
 	}
+	return z;
 }
