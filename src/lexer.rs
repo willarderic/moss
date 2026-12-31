@@ -1,49 +1,86 @@
 use std::iter;
 use std::iter::Peekable;
 use std::vec;
+use std::rc::Rc;
 
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub enum Token {
+#[derive(Debug, Clone, Eq, PartialEq, strum_macros::AsRefStr)]
+pub enum TokenType {
+    #[strum(serialize = "??")]
     UNKNOWN,
     IDENTIFIER(String),
     NUMBER(u64),
+    #[strum(serialize = "(")]
     LPAREN,
+    #[strum(serialize = ")")]
     RPAREN,
+    #[strum(serialize = "[")]
     LBRACKET,
+    #[strum(serialize = "]")]
     RBRACKET,
+    #[strum(serialize = "{")]
     LBRACE,
+    #[strum(serialize = "}")]
     RBRACE,
+    #[strum(serialize = ";")]
     SEMICOLON,
+    #[strum(serialize = ":")]
     COLON,
     // operators
+    #[strum(serialize = "+")]
     PLUS,
+    #[strum(serialize = "-")]
     DASH,
+    #[strum(serialize = "*")]
     ASTERISK,
+    #[strum(serialize = "/")]
     SLASH,
+    #[strum(serialize = "=")]
     ASSIGN,
+    #[strum(serialize = "!")]
     BANG,
+    #[strum(serialize = "~")]
     TILDE,
+    #[strum(serialize = "<")]
     LT,
+    #[strum(serialize = ">")]
     GT,
+    #[strum(serialize = "<=")]
     LEQ,
+    #[strum(serialize = ">=")]
     GEQ,
+    #[strum(serialize = "==")]
     EQ,
+    #[strum(serialize = "!=")]
     NEQ,
+    #[strum(serialize = "?")]
     QUESTION,
+    #[strum(serialize = "&")]
     AMPERSAND,
     // Keywords
+    #[strum(serialize = "fn")]
     FN,
+    #[strum(serialize = "return")]
     RETURN,
+    #[strum(serialize = "var")]
     VAR,
+    #[strum(serialize = "for")]
     FOR,
+    #[strum(serialize = "if")]
     IF,
+    #[strum(serialize = "else")]
     ELSE,
+    #[strum(serialize = "true")]
     TRUE,
+    #[strum(serialize = "false")]
     FALSE,
+    #[strum(serialize = "break")]
+    BREAK,
+    #[strum(serialize = "continue")]
+    CONTINUE,
     EOF,
 }
 
-impl std::fmt::Display for Token {
+impl std::fmt::Display for TokenType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UNKNOWN => write!(f, "(UNKNOWN, )"),
@@ -80,205 +117,247 @@ impl std::fmt::Display for Token {
             Self::ELSE => write!(f, "(ELSE, else)"),
             Self::TRUE => write!(f, "(TRUE, true)"),
             Self::FALSE => write!(f, "(FALSE, false)"),
+            Self::BREAK => write!(f, "(BREAK, break)"),
+            Self::CONTINUE => write!(f, "(CONTINUE, continue)"),
             Self::EOF => write!(f, "(EOF, )"),
         }
     }
 }
 
-impl Token {
-    pub fn get_literal(&self) -> String {
-        match self {
-            Self::IDENTIFIER(ident) => ident.to_owned(),
-            Self::NUMBER(num) => num.to_string(),
-            Self::LPAREN => '('.to_string(),
-            Self::RPAREN => ')'.to_string(),
-            Self::LBRACKET => '['.to_string(),
-            Self::RBRACKET => ']'.to_string(),
-            Self::LBRACE => '{'.to_string(),
-            Self::RBRACE => '}'.to_string(),
-            Self::SEMICOLON => ';'.to_string(),
-            Self::COLON => ':'.to_string(),
-            Self::PLUS => '+'.to_string(),
-            Self::DASH => '-'.to_string(),
-            Self::ASTERISK => '*'.to_string(),
-            Self::SLASH => '/'.to_string(),
-            Self::ASSIGN => '='.to_string(),
-            Self::BANG => '!'.to_string(),
-            Self::TILDE => '~'.to_string(),
-            Self::LT => '<'.to_string(),
-            Self::GT => '>'.to_string(),
-            Self::LEQ => "<=".to_string(),
-            Self::GEQ => ">=".to_string(),
-            Self::EQ => "==".to_string(),
-            Self::NEQ => "!=".to_string(),
-            Self::QUESTION => '?'.to_string(),
-            Self::AMPERSAND => '&'.to_string(),
-            Self::FN => "fn".to_string(),
-            Self::IF => "if".to_string(),
-            Self::RETURN => "return".to_string(),
-            Self::VAR => "var".to_string(),
-            Self::FOR => "for".to_string(),
-            Self::ELSE => "else".to_string(),
-            Self::TRUE => "true".to_string(),
-            Self::FALSE => "false".to_string(),
-            _ => '\0'.to_string(),
+impl TokenType {
+    pub fn get_literal(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Token {
+    pub token_type: TokenType,
+    pub line: u64,
+    pub start_col: u64,
+    pub end_col: u64,
+    pub file_path: Rc<String>,
+}
+
+impl std::fmt::Display for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{}, {}, {}>", self.token_type, self.line, self.start_col)
+    }
+}
+
+pub struct Lexer {
+    tokens: Vec<Token>,
+    // The line of the input file
+    line: u64,
+    // The horizontal position from the start of the line
+    col: u64,
+    file_path: Rc<String>,
+}
+
+impl Lexer {
+    pub fn new(file_path: &str) -> Self {
+        Self {
+            tokens: Vec::new(),
+            line: 1,
+            col: 1,
+            file_path: Rc::new(file_path.to_string()),
         }
     }
-}
 
-fn token_from(lexeme: &str) -> Token {
-    match lexeme {
-        "<=" => Token::LEQ,
-        ">=" => Token::GEQ,
-        "!=" => Token::NEQ,
-        "==" => Token::EQ,
-        "<" => Token::LT,
-        ">" => Token::GT,
-        "!" => Token::BANG,
-        "~" => Token::TILDE,
-        ":" => Token::COLON,
-        "+" => Token::PLUS,
-        "-" => Token::DASH,
-        "/" => Token::SLASH,
-        "*" => Token::ASTERISK,
-        "{" => Token::LBRACE,
-        "}" => Token::RBRACE,
-        ")" => Token::RPAREN,
-        "(" => Token::LPAREN,
-        "[" => Token::LBRACKET,
-        "]" => Token::RBRACKET,
-        "?" => Token::QUESTION,
-        "&" => Token::AMPERSAND,
-        ";" => Token::SEMICOLON,
-        "=" => Token::ASSIGN,
-        _ => Token::UNKNOWN,
+    fn new_token(&self, token_type: TokenType, lexeme_length: u64) -> Token {
+        Token {
+            token_type,
+            line: self.line,
+            start_col: self.col - lexeme_length,
+            end_col: self.col,
+            file_path: Rc::clone(&self.file_path)
+        }
     }
-}
 
-fn is_punctuator(c: char) -> bool {
-    match c {
-        '(' => true,
-        ')' => true,
-        '[' => true,
-        ']' => true,
-        '{' => true,
-        '}' => true,
-        '+' => true,
-        '-' => true,
-        '/' => true,
-        '*' => true,
-        '=' => true,
-        '<' => true,
-        '>' => true,
-        '?' => true,
-        '&' => true,
-        '!' => true,
-        '~' => true,
-        ':' => true,
-        ';' => true,
-        _ => false,
+    fn is_punctuator(&self, c: char) -> bool {
+        match c {
+            '(' => true,
+            ')' => true,
+            '[' => true,
+            ']' => true,
+            '{' => true,
+            '}' => true,
+            '+' => true,
+            '-' => true,
+            '/' => true,
+            '*' => true,
+            '=' => true,
+            '<' => true,
+            '>' => true,
+            '?' => true,
+            '&' => true,
+            '!' => true,
+            '~' => true,
+            ':' => true,
+            ';' => true,
+            _ => false,
+        }
     }
-}
 
-fn is_digit(c: char) -> bool {
-    '0' <= c && c <= '9'
-}
-
-fn is_alpha(c: char) -> bool {
-    ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
-}
-
-fn is_alphanumeric(c: char) -> bool {
-    is_digit(c) || is_alpha(c) || c == '_'
-}
-
-fn punctuator_eq<I: Iterator<Item = char>>(c: char, chars: &mut Peekable<I>) -> Token {
-    let peeked: char = match chars.peek() {
-        Some(x) => x.clone(),
-        None => '\0',
-    };
-
-    if peeked == '=' {
-        let peeked = chars.next().unwrap();
-        let lexeme: String = format!("{c}{peeked}");
-        return token_from(lexeme.as_str());
-    } else {
-        let lexeme: String = c.to_string();
-        return token_from(lexeme.as_str());
+    fn is_digit(&self, c: char) -> bool {
+        '0' <= c && c <= '9'
     }
-}
 
-fn handle_punctuator<I: Iterator<Item = char>>(c: char, chars: &mut Peekable<I>) -> Token {
-    match c {
-        '>' | '<' | '!' | '=' => punctuator_eq(c, chars),
-        _ => {
+    fn is_alpha(&self, c: char) -> bool {
+        ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+    }
+
+    fn is_alphanumeric(&self, c: char) -> bool {
+        self.is_digit(c) || self.is_alpha(c) || c == '_'
+    }
+
+    fn punctuator_eq<I: Iterator<Item = char>>(&self, c: char, chars: &mut Peekable<I>) -> Token {
+        let peeked: char = match chars.peek() {
+            Some(x) => x.clone(),
+            None => '\0',
+        };
+
+        if peeked == '=' {
+            let peeked = chars.next().unwrap();
+            let lexeme: String = format!("{c}{peeked}");
+            return self.token_from(lexeme.as_str());
+        } else {
             let lexeme: String = c.to_string();
-            token_from(lexeme.as_str())
+            return self.token_from(lexeme.as_str());
         }
     }
-}
 
-fn handle_number<I: Iterator<Item = char>>(c: char, chars: &mut Peekable<I>) -> Token {
-    let mut number: String = String::from(c);
-    while is_digit(peek(chars)) {
-        let n = chars.next().unwrap();
-        if !is_digit(n) {
-            break;
+    fn token_from(&self, lexeme: &str) -> Token {
+        match lexeme {
+            "<=" => self.new_token(TokenType::LEQ, 2),
+            ">=" => self.new_token(TokenType::GEQ, 2),
+            "!=" => self.new_token(TokenType::NEQ, 2),
+            "==" => self.new_token(TokenType::EQ, 2),
+            "<" => self.new_token(TokenType::LT, 1),
+            ">" => self.new_token(TokenType::GT, 1),
+            "!" => self.new_token(TokenType::BANG, 1),
+            "~" => self.new_token(TokenType::TILDE, 1),
+            ":" => self.new_token(TokenType::COLON, 1),
+            "+" => self.new_token(TokenType::PLUS, 1),
+            "-" => self.new_token(TokenType::DASH, 1),
+            "/" => self.new_token(TokenType::SLASH, 1),
+            "*" => self.new_token(TokenType::ASTERISK, 1),
+            "{" => self.new_token(TokenType::LBRACE, 1),
+            "}" => self.new_token(TokenType::RBRACE, 1),
+            ")" => self.new_token(TokenType::RPAREN, 1),
+            "(" => self.new_token(TokenType::LPAREN, 1),
+            "[" => self.new_token(TokenType::LBRACKET, 1),
+            "]" => self.new_token(TokenType::RBRACKET, 1),
+            "?" => self.new_token(TokenType::QUESTION, 1),
+            "&" => self.new_token(TokenType::AMPERSAND, 1),
+            ";" => self.new_token(TokenType::SEMICOLON, 1),
+            "=" => self.new_token(TokenType::ASSIGN, 1),
+            _ => self.new_token(TokenType::UNKNOWN, 0),
         }
-        number.push(n);
     }
-    Token::NUMBER(number.parse::<u64>().unwrap())
-}
 
-fn handle_keyword(word: &str) -> Option<Token> {
-    match word {
-        "if" => Some(Token::IF),
-        "return" => Some(Token::RETURN),
-        "fn" => Some(Token::FN),
-        "var" => Some(Token::VAR),
-        "for" => Some(Token::FOR),
-        "else" => Some(Token::ELSE),
-        "true" => Some(Token::TRUE),
-        "false" => Some(Token::FALSE),
-        _ => None,
-    }
-}
-
-fn peek<I: Iterator<Item = char>>(chars: &mut Peekable<I>) -> char {
-    match chars.peek() {
-        Some(x) => *x,
-        None => '\0',
-    }
-}
-
-pub fn lex(input: String) -> Vec<Token> {
-    let mut tokens = Vec::new();
-
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if is_punctuator(c) {
-            tokens.push(handle_punctuator(c, &mut chars));
-            continue;
-        }
-
-        if is_digit(c) {
-            tokens.push(handle_number(c, &mut chars));
-            continue;
-        }
-
-        if is_alpha(c) {
-            let mut word = String::from(c);
-            while is_alphanumeric(peek(&mut chars)) {
-                let c = chars.next().unwrap();
-                word.push(c);
+    fn handle_punctuator<I: Iterator<Item = char>>(
+        &self,
+        c: char,
+        chars: &mut Peekable<I>,
+    ) -> Token {
+        match c {
+            '>' | '<' | '!' | '=' => self.punctuator_eq(c, chars),
+            _ => {
+                let lexeme: String = c.to_string();
+                self.token_from(lexeme.as_str())
             }
-            tokens.push(match handle_keyword(word.as_str()) {
-                Some(tok) => tok,
-                None => Token::IDENTIFIER(word),
-            })
         }
     }
-    tokens.push(Token::EOF);
 
-    tokens
+    fn handle_number<I: Iterator<Item = char>>(
+        &mut self,
+        c: char,
+        chars: &mut Peekable<I>,
+    ) -> Token {
+        let mut number: String = String::from(c);
+        self.col += 1;
+        while self.is_digit(self.peek(chars)) {
+            let n = chars.next().unwrap();
+            if !self.is_digit(n) {
+                break;
+            }
+            number.push(n);
+            self.col += 1;
+        }
+        self.new_token(TokenType::NUMBER(number.parse::<u64>().unwrap()), number.len() as u64)
+    }
+
+    fn handle_keyword(&self, word: &str) -> Option<Token> {
+        match word {
+            "if" => Some(self.new_token(TokenType::IF, 2)),
+            "return" => Some(self.new_token(TokenType::RETURN, 6)),
+            "fn" => Some(self.new_token(TokenType::FN, 2)),
+            "var" => Some(self.new_token(TokenType::VAR, 3)),
+            "for" => Some(self.new_token(TokenType::FOR, 3)),
+            "else" => Some(self.new_token(TokenType::ELSE, 4)),
+            "true" => Some(self.new_token(TokenType::TRUE, 4)),
+            "false" => Some(self.new_token(TokenType::FALSE, 5)),
+            "break" => Some(self.new_token(TokenType::BREAK, 5)),
+            "continue" => Some(self.new_token(TokenType::CONTINUE, 8)),
+            _ => None,
+        }
+    }
+
+    fn peek<I: Iterator<Item = char>>(&self, chars: &mut Peekable<I>) -> char {
+        match chars.peek() {
+            Some(x) => *x,
+            None => '\0',
+        }
+    }
+
+    pub fn lex(&mut self, input: String) -> Vec<Token> {
+        let mut tokens = Vec::new();
+
+        let mut chars = input.chars().peekable();
+        while let Some(c) = chars.next() {
+            if self.is_punctuator(c) {
+                self.col += 1;
+                tokens.push(self.handle_punctuator(c, &mut chars));
+                continue;
+            }
+
+            if self.is_digit(c) {
+                tokens.push(self.handle_number(c, &mut chars));
+                continue;
+            }
+
+            if self.is_alpha(c) {
+                let mut word = String::from(c);
+                self.col += 1;
+                while self.is_alphanumeric(self.peek(&mut chars)) {
+                    let c = chars.next().unwrap();
+                    word.push(c);
+                    self.col += 1;
+                }
+                let word_len = word.len();
+                tokens.push(match self.handle_keyword(word.as_str()) {
+                    Some(tok) => tok,
+                    None => self.new_token(TokenType::IDENTIFIER(word), word_len as u64),
+                });
+                continue;
+            }
+            // catch whitespace
+            self.col += 1;
+            if c == '\n' {
+                self.line += 1;
+                self.col = 1;
+            }
+        }
+
+        tokens.push(Token {
+            token_type: TokenType::EOF,
+            line: u64::MAX,
+            start_col: u64::MAX,
+            end_col: u64::MAX,
+            file_path: Rc::clone(&self.file_path),
+        });
+
+        tokens
+    }
 }

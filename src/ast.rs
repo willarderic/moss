@@ -127,6 +127,7 @@ pub struct VarDecl {
 pub enum Declaration {
     FUNCTION(FunctionDecl),
     VAR(VarDecl),
+    ERROR,
 }
 
 impl Declaration {
@@ -141,6 +142,7 @@ impl Declaration {
                 func.block_stmt.fmt_tree(f, depth + 1)
             }
             Self::VAR(var_decl) => fmt_var_decl(var_decl, f, depth),
+            Self::ERROR => writeln!(f, "Declaration ERROR")
         }
     }
 }
@@ -159,6 +161,7 @@ pub enum Stmt {
     EXPR(Expr),
     VAR(VarDecl),
     BLOCK(Block),
+    ERROR,
 }
 
 #[derive(Clone, Debug)]
@@ -234,6 +237,7 @@ impl Stmt {
                 }
                 Ok(())
             }
+            Self::ERROR => writeln!(f, "Statement ERROR"),
         }
     }
 }
@@ -279,6 +283,7 @@ pub enum Expr {
     PREFIX(Prefix),
     INFIX(Infix),
     CALL(Call),
+    ERROR,
 }
 
 impl Display for Expr {
@@ -305,6 +310,7 @@ impl Display for Expr {
 
                 Ok(())
             }
+            Self::ERROR => write!(f, "EMPTY")
         }
     }
 }

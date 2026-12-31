@@ -8,7 +8,7 @@ mod compiler;
 use std::env;
 use std::fs;
 
-use crate::lexer::lex;
+use crate::lexer::Lexer;
 use crate::parser::Parser;
 use crate::resolver::Resolver;
 use crate::compiler::Compiler;
@@ -26,8 +26,8 @@ fn main() {
 
     println!("--------------- Source ---------------");
     println!("{contents}");
-
-    let tokens = lex(contents);
+    let mut lexer = Lexer::new(&file_path);
+    let tokens = lexer.lex(contents);
     println!("------------ Lexer Output ------------");
     tokens.iter().for_each(|tok| println!("\t{}", tok));
 
@@ -35,6 +35,8 @@ fn main() {
     let mut ast = parser.parse();
     println!("------------ Parser Output ------------");
     println!("{}", ast);
+    println!("------------ Parser Errors ------------");
+    parser.print_errors();
     
     let mut resolver = Resolver::new();
     resolver.resolve(&mut ast);

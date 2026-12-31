@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::vec;
 
 use crate::ast::*;
-use crate::lexer::Token;
+use crate::lexer::TokenType;
 use crate::symbol_table::{BlockId, FunctionId, Symbol, SymbolTable, ValueId, Variable};
 use strum::IntoEnumIterator;
 
@@ -567,6 +567,7 @@ impl Compiler {
                 }
                 new_bbid
             }
+            _ => panic!("Error during parsing, cannot compile this statement!"),
         }
     }
 
@@ -581,41 +582,41 @@ impl Compiler {
             },
             Expr::PREFIX(prefix) => {
                 let expr_id = self.gen_expr(&prefix.operand, bbid);
-                match prefix.op {
-                    Token::DASH => self.new_value(bbid, Op::NEG, vec![expr_id]).borrow().id,
-                    Token::ASTERISK => panic!("Dereferencing not implemented yet!"),
-                    Token::AMPERSAND => panic!("Referencing not implemented yet!"),
+                match prefix.op.token_type {
+                    TokenType::DASH => self.new_value(bbid, Op::NEG, vec![expr_id]).borrow().id,
+                    TokenType::ASTERISK => panic!("Dereferencing not implemented yet!"),
+                    TokenType::AMPERSAND => panic!("Referencing not implemented yet!"),
                     _ => panic!("Not a valid prefix operator!"),
                 }
             }
             Expr::INFIX(infix) => {
                 let right_id = self.gen_expr(&infix.right, bbid);
-                match infix.op {
-                    Token::PLUS => {
+                match infix.op.token_type {
+                    TokenType::PLUS => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::ADD, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::DASH => {
+                    TokenType::DASH => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::SUB, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::SLASH => {
+                    TokenType::SLASH => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::DIV, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::ASTERISK => {
+                    TokenType::ASTERISK => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::MULT, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::ASSIGN => {
+                    TokenType::ASSIGN => {
                         // Don't need to read the left expression because we
                         // currently only allow it to be an identifier. We also
                         // don't want to read the value, just write to it
@@ -630,37 +631,37 @@ impl Compiler {
                         }
                         right_id
                     }
-                    Token::EQ => {
+                    TokenType::EQ => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::EQ, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::NEQ => {
+                    TokenType::NEQ => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::NEQ, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::LT => {
+                    TokenType::LT => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::LT, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::GT => {
+                    TokenType::GT => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::GT, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::GEQ => {
+                    TokenType::GEQ => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::GEQ, vec![left_id, right_id])
                             .borrow()
                             .id
                     }
-                    Token::LEQ => {
+                    TokenType::LEQ => {
                         let left_id = self.gen_expr(&infix.left, bbid);
                         self.new_value(bbid, Op::LEQ, vec![left_id, right_id])
                             .borrow()
@@ -676,6 +677,7 @@ impl Compiler {
                     .id
             }
             Expr::CONSTANT(c) => self.new_value(bbid, Op::CONST, vec![*c]).borrow().id,
+            _ => panic!("Error during parsing, cannot compile this expression!"),
         }
     }
 }

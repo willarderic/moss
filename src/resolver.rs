@@ -160,6 +160,7 @@ impl Resolver {
                         None => panic!("type {} is not defined!", &var_type.borrow().name),
                     }
                 }
+                _ => (),
             })
         }
     }
@@ -319,7 +320,7 @@ impl Resolver {
             }
             Stmt::RETURN(expr) => self.resolve_expr(expr),
             Stmt::EXPR(expr) => self.resolve_expr(expr),
-            _ => panic!("expecting a statement!"),
+            _ => (),
         }
     }
 
@@ -365,6 +366,7 @@ impl Resolver {
                 }
             }
             Expr::BOOL(_) | Expr::CONSTANT(_) => (),
+            _ => (),
         }
     }
 }
