@@ -13,23 +13,24 @@ fn write_indent(f: &mut Formatter<'_>, depth: usize) -> Result {
 fn fmt_symbol(sym: &Symbol, f: &mut Formatter<'_>) -> Result {
     match sym {
         Symbol::VARIABLE(var) => {
-            let id = var.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
-            let var_type = var.var_type.borrow();
-            write!(f, "var${} {}", id, var_type)
+            write!(f, "var${} {}", var.id, var.var_type)
         }
         Symbol::FUNCTION(func) => {
             let id = func.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
             write!(f, "fn${} {}", id, func.name)
         }
-        Symbol::TYPE(t) => write!(f, "type {} (size {})", t.name, t.size.unwrap_or_else(|| 0)),
+        Symbol::TYPE(t) => write!(f, "type {} (size {})", t.to_string(), t.size())
     }
 }
 
 fn fmt_var_decl(var_decl: &VarDecl, f: &mut Formatter<'_>, depth: usize) -> Result {
     write_indent(f, depth)?;
-    let id = var_decl.var.id.get().map(|i| i.to_string()).unwrap_or_else(|| String::from("?"));
-    let var_type = var_decl.var.var_type.borrow();
-    write!(f, "Var {} ${}: {}", var_decl.var.name, id, var_type)?;
+    // var is None until the resolver runs
+    let id = match var_decl.var.as_ref() {
+        Some(var) => format!("{}", var.id),
+        None => String::from("?"),
+    };
+    write!(f, "Var {} ${}: {}", var_decl.name, id, var_decl.type_expr)?;
     if let Some(value) = &var_decl.value {
         write!(f, " = {}", value)?;
     }
@@ -119,8 +120,10 @@ pub struct TypeDecl {
 
 #[derive(Clone, Debug)]
 pub struct VarDecl {
-    pub var: Rc<Variable>,
+    pub name: String,
+    pub type_expr: TypeExpr,
     pub value: Option<Expr>,
+    pub var: Option<Rc<Variable>>,
 }
 
 #[derive(Clone, Debug)]
@@ -276,6 +279,23 @@ pub struct Ident {
 }
 
 #[derive(Clone, Debug)]
+pub enum TypeExpr {
+    Named(String),
+    Pointer(Box<TypeExpr>),
+    Array(u64, Box<TypeExpr>),
+}
+
+impl Display for TypeExpr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+        match self {
+            Self::Named(s) => write!(f, "{s}"),
+            Self::Pointer(p) => write!(f, "*{}", p),
+            Self::Array(dim, elem_type) => write!(f, "[{}]{}", dim, elem_type),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum Expr {
     IDENT(Ident),
     CONSTANT(u64),
@@ -283,6 +303,7 @@ pub enum Expr {
     PREFIX(Prefix),
     INFIX(Infix),
     CALL(Call),
+    TYPE(TypeExpr),
     ERROR,
 }
 
@@ -310,6 +331,7 @@ impl Display for Expr {
 
                 Ok(())
             }
+            Self::TYPE(type_expr) => write!(f, "TypeExpr({})", type_expr),
             Self::ERROR => write!(f, "EMPTY")
         }
     }

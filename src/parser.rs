@@ -1,4 +1,4 @@
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
@@ -6,12 +6,13 @@ use std::sync::LazyLock;
 
 use crate::ast::{
     Block, Call, Declaration, Expr, For, FunctionDecl, Ident, If, Infix, Node, Prefix, Stmt,
-    VarDecl,
+    VarDecl, TypeExpr,
 };
 use crate::lexer::{Token, TokenType};
-use crate::symbol_table::{Function, Type, Variable};
+use crate::symbol_table::{Function};
 
 // TokenType and if it should be consumed or not
+// TODO: add EOF to sync sets?
 static SYNC_SETS: LazyLock<HashMap<&str, Vec<(TokenType, bool)>>> = LazyLock::new(|| {
     let mut m = HashMap::new();
     m.insert(
@@ -52,8 +53,11 @@ enum ParserErrorType {
     ExpectedExpr,
     ExpectedIdent,
     ExpectedDecl,
+    ExpectedVarDecl,
     ExpectedType,
     ExpectedFor,
+    ExpectedArrayDim,
+    ExpectedTypeExpr,
 }
 
 #[derive(Debug)]
@@ -70,8 +74,11 @@ impl ParserError {
             ParserErrorType::ExpectedExpr => format!("expected expression, got {got}"),
             ParserErrorType::ExpectedIdent => format!("expected identifier, got {got}"),
             ParserErrorType::ExpectedDecl => format!("expected 'fn' or 'var', got {got}"),
+            ParserErrorType::ExpectedVarDecl => format!("expected ';' or '=', got {got}"),
             ParserErrorType::ExpectedType => format!("expected a type name, got {got}"),
             ParserErrorType::ExpectedFor => format!("expected ';' or '{{', got {got}"),
+            ParserErrorType::ExpectedArrayDim => format!("expected array dimension, got {got}"),
+            ParserErrorType::ExpectedTypeExpr => format!("expected type expression, got {got}"),
         }
     }
 
@@ -236,7 +243,7 @@ impl Parser {
         self.prod_indices.push(self.next_index - 1);
         let decl = match self.curr_token.token_type {
             TokenType::FN => self.parse_fn_decl(),
-            TokenType::VAR => self.parse_var_decl_with_semicolon(true),
+            TokenType::VAR => self.parse_var_decl_with_semicolon(),
             _ => Err(self.make_error(ParserErrorType::ExpectedDecl)),
         };
         self.prod_indices.pop();
@@ -248,7 +255,7 @@ impl Parser {
 
         let name = match &self.curr_token.token_type {
             TokenType::IDENTIFIER(ident) => ident.clone(),
-            _ => panic!("Expected identifier, got {}", self.curr_token.token_type),
+            _ => return Err(self.make_error(ParserErrorType::ExpectedIdent)),
         };
         self.advance();
 
@@ -268,93 +275,74 @@ impl Parser {
         }))
     }
 
-    fn parse_var_decl(&mut self, global: bool) -> Result<Declaration, ParserError> {
+    fn parse_var_decl(&mut self) -> Result<Declaration, ParserError> {
         self.consume(TokenType::VAR)?;
 
         let name = match &self.curr_token.token_type {
             TokenType::IDENTIFIER(ident) => ident.clone(),
-            _ => panic!("Expected identifier, got {}", self.curr_token.token_type),
+            _ => return Err(self.make_error(ParserErrorType::ExpectedIdent)),
         };
         self.advance();
-        let var_type = self.parse_var_type()?;
+        let type_expr = self.parse_type_expr()?;
 
         let var = match self.curr_token.token_type {
             TokenType::ASSIGN => {
                 self.consume(TokenType::ASSIGN)?;
                 let value = Some(self.parse_expr(Precedence::NONE)?);
-                let var = Variable {
-                    id: Cell::new(None),
-                    name: name,
-                    global,
-                    var_type: Rc::new(RefCell::new(var_type)),
-                };
+              
                 Declaration::VAR(VarDecl {
-                    var: Rc::new(var),
+                    name,
+                    type_expr,
+                    var: None,
                     value,
                 })
             }
             TokenType::SEMICOLON => {
-                let var = Variable {
-                    id: Cell::new(None),
-                    name: name,
-                    global,
-                    var_type: Rc::new(RefCell::new(var_type)),
-                };
-
                 Declaration::VAR(VarDecl {
-                    var: Rc::new(var),
+                    name,
+                    type_expr,
                     value: None,
+                    var: None,
                 })
-            }
-            _ => panic!(
-                "Expected \";\" or \"=\" but got {}",
-                self.curr_token.token_type
-            ),
+           }
+            _ => return Err(self.make_error(ParserErrorType::ExpectedVarDecl)),
         };
 
         Ok(var)
     }
 
-    fn parse_var_decl_with_semicolon(&mut self, global: bool) -> Result<Declaration, ParserError> {
-        let decl = self.parse_var_decl(global)?;
+    fn parse_var_decl_with_semicolon(&mut self) -> Result<Declaration, ParserError> {
+        let decl = self.parse_var_decl()?;
         self.consume(TokenType::SEMICOLON)?;
         Ok(decl)
     }
 
-    fn parse_var_type(&mut self) -> Result<Type, ParserError> {
-        let mut s = String::new();
-        if self.curr_token.token_type == TokenType::LBRACKET {
-            while matches!(self.curr_token.token_type, TokenType::LBRACKET) {
-                self.consume(TokenType::LBRACKET)?;
+    fn parse_type_expr(&mut self) -> Result<TypeExpr, ParserError> {
+        match &self.curr_token.token_type {
+            TokenType::LBRACKET => {
+                self.advance();
                 let dim = match self.curr_token.token_type {
                     TokenType::NUMBER(n) => n,
-                    _ => panic!("expecting size of array"),
+                    _ => return Err(self.make_error(ParserErrorType::ExpectedArrayDim)),
                 };
                 self.advance();
                 self.consume(TokenType::RBRACKET)?;
-                s = format!("{}[{}]", s, dim);
-            }
+                let elem = self.parse_type_expr()?;
+                Ok(TypeExpr::Array(dim, Box::new(elem)))
+            },
+            TokenType::ASTERISK => {
+                self.advance();
+                let elem = self.parse_type_expr()?;
+                Ok(TypeExpr::Pointer(Box::new(elem)))
+            },
+            TokenType::IDENTIFIER(ident) => {
+                let name = ident.clone();
+                self.advance();
+                Ok(TypeExpr::Named(name))}
+
+            _ => Err(self.make_error(ParserErrorType::ExpectedTypeExpr)),
         }
-        if self.curr_token.token_type == TokenType::ASTERISK {
-            while matches!(self.curr_token.token_type, TokenType::ASTERISK) {
-                self.consume(TokenType::ASTERISK)?;
-                s = format!("{}*", s);
             }
-        }
-        let base = match &self.curr_token.token_type {
-            TokenType::IDENTIFIER(ident) => ident.clone(),
-            _ => panic!("expecting a type name!"),
-        };
-        s = format!("{}{}", s, base.clone());
-        self.advance();
-        Ok(Type {
-            id: None,
-            name: s,
-            base_name: base,
-            size: None,
-            kind: None,
-        })
-    }
 
     fn parse_block_statement(&mut self) -> Result<Stmt, ParserError> {
         self.consume(TokenType::LBRACE)?;
@@ -378,7 +366,7 @@ impl Parser {
             TokenType::RETURN => self.parse_return_statement(),
             TokenType::FOR => self.parse_for_statement(),
             TokenType::IF => self.parse_if_statement(),
-            TokenType::VAR => match self.parse_var_decl_with_semicolon(false)? {
+            TokenType::VAR => match self.parse_var_decl_with_semicolon()? {
                 Declaration::VAR(var) => Ok(Stmt::VAR(var)),
                 _ => Err(self.make_error(ParserErrorType::Expected(TokenType::VAR))),
             },
@@ -415,7 +403,7 @@ impl Parser {
         // CHECK IF WE HAVE A VARIABLE DECLARATION BEFORE PARSING AN EXPRESSION
         let stmt: Stmt;
         if self.curr_token.token_type == TokenType::VAR {
-            stmt = match self.parse_var_decl(false)? {
+            stmt = match self.parse_var_decl()? {
                 Declaration::VAR(var) => Stmt::VAR(var),
                 _ => return Err(self.make_error(ParserErrorType::Expected(TokenType::VAR))),
             }

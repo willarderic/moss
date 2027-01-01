@@ -6,8 +6,7 @@ use std::vec;
 
 use crate::ast::*;
 use crate::lexer::TokenType;
-use crate::symbol_table::{BlockId, FunctionId, Symbol, SymbolTable, ValueId, Variable};
-use strum::IntoEnumIterator;
+use crate::symbol_table::{BlockId, FunctionId, Symbol, ValueId};
 
 /*
  * SSA generation is going to be implemented based on https://dl.acm.org/doi/pdf/10.1145/197320.197331
@@ -557,7 +556,7 @@ impl Compiler {
                     Some(expr) => self.gen_expr(expr, bbid),
                     None => self.new_value(bbid, Op::CONST, vec![0]).borrow().id,
                 };
-                self.write_variable(var_decl.var.id.get().unwrap(), bbid, expr_id);
+                self.write_variable(var_decl.var.as_ref().unwrap().id, bbid, expr_id);
                 bbid
             }
             Stmt::BLOCK(block) => {
@@ -575,7 +574,7 @@ impl Compiler {
         match expr {
             Expr::IDENT(ident) => match &ident.sym {
                 Some(x) => match x {
-                    Symbol::VARIABLE(var) => self.read_variable(var.id.get().unwrap(), bbid),
+                    Symbol::VARIABLE(var) => self.read_variable(var.id, bbid),
                     _ => panic!("symbol is not variable!"),
                 },
                 None => panic!("No symbol found!"),
@@ -622,7 +621,7 @@ impl Compiler {
                         // don't want to read the value, just write to it
                         if let Expr::IDENT(ident) = infix.left.as_ref() {
                             if let Some(Symbol::VARIABLE(var)) = &ident.sym {
-                                self.write_variable(var.id.get().unwrap(), bbid, right_id);
+                                self.write_variable(var.id, bbid, right_id);
                             } else {
                                 panic!("Assignment target is not a variable!");
                             }

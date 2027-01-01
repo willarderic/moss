@@ -1,20 +1,20 @@
-use std::fmt::{Display, Formatter, Result};
 use core::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::collections::HashMap;
+use std::fmt::{Display, Formatter, Result};
+use std::rc::Rc;
 
 pub type FunctionId = u64;
-pub type BlockId = u64; 
+pub type BlockId = u64;
 pub type ValueId = u64;
 pub type SymbolId = u64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Variable {
     // id populated by name resolution pass and is none after parsing
-    pub id: Cell<Option<u64>>,
+    pub id: u64,
     pub name: String,
     pub global: bool,
-    pub var_type: Rc<RefCell<Type>>,
+    pub var_type: Rc<Type>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -25,53 +25,77 @@ pub struct Function {
     pub results: Vec<Type>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ArrayType {
-    pub elem_id: u64,
-    pub dims: Vec<u64>,
+#[derive(
+    Clone,
+    Debug,
+    Eq,
+    PartialEq,
+    strum_macros::Display,
+    strum_macros::EnumIter,
+    strum_macros::EnumString,
+)]
+pub enum BuiltInTypes {
+    // integer types
+    #[strum(to_string = "u8")]
+    U8,
+    #[strum(to_string = "u16")]
+    U16,
+    #[strum(to_string = "u32")]
+    U32,
+    #[strum(to_string = "u64")]
+    U64,
+    #[strum(to_string = "i8")]
+    I8,
+    #[strum(to_string = "i16")]
+    I16,
+    #[strum(to_string = "i32")]
+    I32,
+    #[strum(to_string = "i64")]
+    I64,
+    #[strum(to_string = "char")]
+    Char,
+    // Boolean
+    #[strum(to_string = "bool")]
+    Bool,
+}
+
+impl BuiltInTypes {
+    pub fn size(&self) -> u64 {
+        match self {
+            BuiltInTypes::U8 | BuiltInTypes::I8 | BuiltInTypes::Char | BuiltInTypes::Bool => 1,
+            BuiltInTypes::U16 | BuiltInTypes::I16 => 2,
+            BuiltInTypes::U32 | BuiltInTypes::I32 => 4,
+            BuiltInTypes::U64 | BuiltInTypes::I64 => 8,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PointerType {
-    pub elem_id: u64
+pub enum Type {
+    Builtin(BuiltInTypes),
+    Pointer(Rc<Type>),
+    Array(u64, Rc<Type>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, strum_macros::Display)]
-pub enum Kind {
-    PLAIN,
-    POINTER(PointerType), 
-    ARRAY(ArrayType),
-}
-
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Type {
-    pub id: Option<u64>,
-    // The base of the type name (so just the identifier part. The T if the type is **T).
-    pub base_name: String, 
-    // The full name of the type including []'s and *'s
-    pub name: String,
-    pub size: Option<u64>,
-    pub kind: Option<Kind>,
+impl Type {
+    pub fn size(&self) -> u64 {
+        match self {
+            Self::Builtin(builtin) => builtin.size(),
+            Self::Pointer(_) => 8,
+            Self::Array(dim, elem) => dim * elem.size(),
+        }
+    }
 }
 
 impl Display for Type {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        let s = match self.kind.as_ref() {
-            Some(kind) => &kind.to_string(),
-            None => "None",
-        };
-
-        write!(
-            f,
-            "Type<id: {}, name: {}, base_name: {}, size: {}, kind: {}",
-            self.id.unwrap_or_else(|| 0), self.name, self.base_name, self.size.unwrap_or_else(|| 0), s
-        )?;
-       write!(f, ", size: {}", self.size.unwrap_or_else(|| 0))?;
-       write!(f, ">")
+        match self {
+            Self::Builtin(builtin) => write!(f, "{builtin}"),
+            Self::Pointer(elem) => write!(f, "*{elem}"),
+            Self::Array(dim, elem) => write!(f, "[{dim}]{elem}"),
+        }
     }
 }
-
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Symbol {
@@ -81,7 +105,7 @@ pub enum Symbol {
 }
 
 pub struct SymbolTable {
-   table: HashMap<String, Symbol> 
+    table: HashMap<String, Symbol>,
 }
 
 impl SymbolTable {
@@ -94,7 +118,9 @@ impl SymbolTable {
     pub fn define_variable(&mut self, var: Rc<Variable>) {
         match self.table.get(&var.name) {
             Some(_) => panic!("Redefinition of symbol {}", var.name),
-            None => self.table.insert(String::from(&var.name), Symbol::VARIABLE(var)),
+            None => self
+                .table
+                .insert(String::from(&var.name), Symbol::VARIABLE(var)),
         };
     }
 
@@ -102,16 +128,19 @@ impl SymbolTable {
         match self.table.get(ident) {
             Some(symbol) => match symbol {
                 Symbol::VARIABLE(var) => Some(Rc::clone(var)),
-                _ => None
-            }
-            _ => None
+                _ => None,
+            },
+            _ => None,
         }
     }
-    
+
     pub fn define_type(&mut self, t: Rc<Type>) {
-        match self.table.get(&t.name) {
-            Some(_) => panic!("Redefinition of symbol {}", t.name),
-            None => self.table.insert(String::from(&t.name), Symbol::TYPE(t)),
+        let type_name = &t.to_string();
+        match self.table.get(type_name) {
+            Some(_) => panic!("Redefinition of symbol {}", type_name),
+            None => self
+                .table
+                .insert(String::from(type_name), Symbol::TYPE(t)),
         };
     }
 
@@ -119,26 +148,28 @@ impl SymbolTable {
         match self.table.get(ident) {
             Some(symbol) => match symbol {
                 Symbol::TYPE(t) => Some(Rc::clone(t)),
-                _ => None
-            }
-            _ => None
+                _ => None,
+            },
+            _ => None,
         }
     }
 
     pub fn define_function(&mut self, f: Rc<Function>) {
         match self.table.get(&f.name) {
             Some(_) => panic!("Redefinition of symbol {}", f.name),
-            None => self.table.insert(String::from(&f.name), Symbol::FUNCTION(f)),
+            None => self
+                .table
+                .insert(String::from(&f.name), Symbol::FUNCTION(f)),
         };
     }
 
     pub fn get_function(&self, ident: &str) -> Option<Rc<Function>> {
         match self.table.get(ident) {
-            Some(symbol) => match symbol{
+            Some(symbol) => match symbol {
                 Symbol::FUNCTION(f) => Some(Rc::clone(f)),
-                _ => None
-            }
-            _ => None
+                _ => None,
+            },
+            _ => None,
         }
     }
 }
@@ -149,13 +180,19 @@ impl Display for SymbolTable {
         for key in self.table.keys() {
             match &self.table[key] {
                 Symbol::VARIABLE(var_info) => {
-                    let t = var_info.var_type.borrow();
-                    write!(f, "name: [{} | id: {} | {}]\n", key, var_info.id.get().unwrap_or_else(|| 0), t).unwrap()
-                },
-                Symbol::TYPE(type_info) => write!(f, "[type: {} | id: {} | size: {}]\n", key, type_info.id.unwrap_or_else(|| 0), type_info.size.unwrap_or_else(|| 0)).unwrap(),
-                Symbol::FUNCTION(fn_sym) => write!(f, "[id: {} | name: {}]\n", fn_sym.id.get().unwrap_or_else(|| 0), fn_sym.name).unwrap(),
+                    let t = &var_info.var_type;
+                    write!(f, "name: [{} | id: {} | {}]\n", key, var_info.id, t).unwrap()
+                }
+                Symbol::TYPE(t) => write!(f, "[type: {} |  size: {}]\n", key, t.size()).unwrap(),
+                Symbol::FUNCTION(fn_sym) => write!(
+                    f,
+                    "[id: {} | name: {}]\n",
+                    fn_sym.id.get().unwrap_or_else(|| 0),
+                    fn_sym.name
+                )
+                .unwrap(),
             };
-        };
+        }
         Ok(())
     }
 }
