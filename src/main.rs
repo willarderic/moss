@@ -1,20 +1,20 @@
 mod ast;
+mod compiler;
 mod lexer;
 mod parser;
-mod symbol_table;
 mod resolver;
-mod compiler;
+mod symbol_table;
 
 use std::fs;
 
 use clap::Parser as _;
 use env_logger::Builder;
-use log::{LevelFilter, debug, info, error};
+use log::{LevelFilter, debug, error, info};
 
+use crate::compiler::Compiler;
 use crate::lexer::Lexer;
 use crate::parser::Parser;
 use crate::resolver::Resolver;
-use crate::compiler::Compiler;
 
 #[derive(clap::Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -31,9 +31,18 @@ fn main() {
     let contents = fs::read_to_string(&args.file_path).expect("failed to read file");
     let lines: Vec<&str> = contents.lines().collect();
 
+    let level = if args.verbose {
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Warn
+    };
+    Builder::new()
+        .filter_level(level)
+        .format(|buf, record| writeln!(buf, "{}", record.args()))
+        .init();
 
     // Builder::new().filter_level
-   
+
     println!("--------------- Source ---------------");
     println!("{contents}");
     let mut lexer = Lexer::new(&args.file_path);
@@ -47,7 +56,7 @@ fn main() {
     println!("{}", ast);
     println!("------------ Parser Errors ------------");
     parser.print_errors(&lines);
-    
+
     let mut resolver = Resolver::new();
     resolver.resolve(&mut ast);
     println!("------------ Resolv Output ------------");
