@@ -1,4 +1,4 @@
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter, Result};
 use std::rc::Rc;
@@ -6,7 +6,6 @@ use std::rc::Rc;
 pub type FunctionId = u64;
 pub type BlockId = u64;
 pub type ValueId = u64;
-pub type SymbolId = u64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Variable {

@@ -6,6 +6,7 @@ mod resolver;
 mod symbol_table;
 
 use std::fs;
+use std::io::Write;
 
 use clap::Parser as _;
 use env_logger::Builder;
@@ -43,26 +44,26 @@ fn main() {
 
     // Builder::new().filter_level
 
-    println!("--------------- Source ---------------");
-    println!("{contents}");
+    debug!("--------------- Source ---------------");
+    debug!("{contents}");
     let mut lexer = Lexer::new(&args.file_path);
     let tokens = lexer.lex(&contents);
-    println!("------------ Lexer Output ------------");
-    tokens.iter().for_each(|tok| println!("\t{}", tok));
+    debug!("------------ Lexer Output ------------");
+    tokens.iter().for_each(|tok| debug!("\t{}", tok));
 
     let mut parser = Parser::new(tokens);
     let mut ast = parser.parse();
-    println!("------------ Parser Output ------------");
-    println!("{}", ast);
-    println!("------------ Parser Errors ------------");
+    debug!("------------ Parser Output ------------");
+    debug!("{}", ast);
+    debug!("------------ Parser Errors ------------");
     parser.print_errors(&lines);
 
     let mut resolver = Resolver::new();
     resolver.resolve(&mut ast);
-    println!("------------ Resolv Output ------------");
-    println!("{}", ast);
-    println!("------------ Compiler Output ------------");
+    debug!("------------ Resolv Output ------------");
+    debug!("{}", ast);
+    debug!("------------ Compiler Output ------------");
     let mut compiler = Compiler::new();
     compiler.gen_ssa(&ast);
-    println!("{}", compiler);
+    debug!("{}", compiler);
 }

@@ -4,6 +4,8 @@ use std::fmt::Write;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use log::debug;
+
 use crate::ast::{
     Block, Call, Declaration, Expr, For, FunctionDecl, Ident, If, Infix, Node, Prefix, Stmt,
     VarDecl, TypeExpr,
@@ -95,7 +97,7 @@ impl ParserError {
 
         let line_num = tok.line.to_string();
         let gutter = " ".repeat(line_num.len());
-        writeln!(out, "error: {}", self.message());
+        writeln!(out, "error: {}", self.message()).unwrap();
         writeln!(
             out,
             "{gutter}--> {}:{}:{}",
@@ -165,7 +167,7 @@ impl Parser {
 
     pub fn print_errors(&self, source_lines: &[&str]) {
         for err in self.errors.iter() {
-            println!("{}", err.render(source_lines));
+            debug!("{}", err.render(source_lines));
         }
     }
 
@@ -179,20 +181,20 @@ impl Parser {
     // Create function that eats tokens until we get to one that the parser
     // can begin parsing at again
     fn try_recover(&mut self, sync_set: Vec<(TokenType, bool)>) {
-        println!("Parser is panicking!");
+        debug!("Parser is panicking!");
         // Need to pop this since we error over the code in which would occur
         // Eat tokens until we hit a token in the sync set, or the end of the token stream.
         while self.curr_token.token_type != TokenType::EOF {
             for pair in sync_set.iter() {
                 if pair.0 == self.curr_token.token_type {
-                    println!("Recovered on {}", self.curr_token);
+                    debug!("Recovered on {}", self.curr_token);
                     if pair.1 {
                         self.advance();
                     }
                     return;
                 }
             }
-            println!("panicking over {}", self.curr_token);
+            debug!("panicking over {}", self.curr_token);
             self.advance();
         }
         if self.curr_token.token_type == TokenType::EOF {
