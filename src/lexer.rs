@@ -125,7 +125,7 @@ impl std::fmt::Display for TokenType {
 }
 
 impl TokenType {
-    pub fn get_literal(&self) -> &str {
+    pub fn describe(&self) -> &str {
         self.as_ref()
     }
 }
@@ -311,7 +311,7 @@ impl Lexer {
         }
     }
 
-    pub fn lex(&mut self, input: String) -> Vec<Token> {
+    pub fn lex(&mut self, input: &str) -> Vec<Token> {
         let mut tokens = Vec::new();
 
         let mut chars = input.chars().peekable();

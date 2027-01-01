@@ -23,11 +23,12 @@ fn main() {
     let file_path = &args[1];
 
     let contents = fs::read_to_string(file_path).expect("failed to read file");
+    let lines: Vec<&str> = contents.lines().collect();
 
     println!("--------------- Source ---------------");
     println!("{contents}");
     let mut lexer = Lexer::new(&file_path);
-    let tokens = lexer.lex(contents);
+    let tokens = lexer.lex(&contents);
     println!("------------ Lexer Output ------------");
     tokens.iter().for_each(|tok| println!("\t{}", tok));
 
@@ -36,7 +37,7 @@ fn main() {
     println!("------------ Parser Output ------------");
     println!("{}", ast);
     println!("------------ Parser Errors ------------");
-    parser.print_errors();
+    parser.print_errors(&lines);
     
     let mut resolver = Resolver::new();
     resolver.resolve(&mut ast);
