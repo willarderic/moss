@@ -5,29 +5,38 @@ mod symbol_table;
 mod resolver;
 mod compiler;
 
-use std::env;
 use std::fs;
+
+use clap::Parser as _;
+use env_logger::Builder;
+use log::{LevelFilter, debug, info, error};
 
 use crate::lexer::Lexer;
 use crate::parser::Parser;
 use crate::resolver::Resolver;
 use crate::compiler::Compiler;
 
+#[derive(clap::Parser, Debug)]
+#[command(version, about, long_about = None)]
+struct Args {
+    file_path: String,
+
+    #[arg(short, long)]
+    verbose: bool,
+}
+
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let args = Args::parse();
 
-    if args.len() != 2 {
-        panic!("usage: ./mossc <input program>");
-    }
-
-    let file_path = &args[1];
-
-    let contents = fs::read_to_string(file_path).expect("failed to read file");
+    let contents = fs::read_to_string(&args.file_path).expect("failed to read file");
     let lines: Vec<&str> = contents.lines().collect();
 
+
+    // Builder::new().filter_level
+   
     println!("--------------- Source ---------------");
     println!("{contents}");
-    let mut lexer = Lexer::new(&file_path);
+    let mut lexer = Lexer::new(&args.file_path);
     let tokens = lexer.lex(&contents);
     println!("------------ Lexer Output ------------");
     tokens.iter().for_each(|tok| println!("\t{}", tok));
