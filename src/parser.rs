@@ -1,17 +1,17 @@
-use core::cell::{Cell};
+use core::cell::Cell;
 use std::collections::HashMap;
-use std::fmt::Write;
-use std::rc::Rc;
 use std::sync::LazyLock;
+use std::rc::Rc;
 
-use log::debug;
+use log::{debug, error};
 
 use crate::ast::{
-    Block, Call, Declaration, Expr, For, FunctionDecl, Ident, If, Infix, Node, Prefix, Stmt,
-    VarDecl, TypeExpr,
+    Block, Call, Declaration, Expr, ExprKind, For, FunctionDecl, Ident, If, Infix, Node, Prefix,
+    Stmt, TypeExpr, VarDecl,
 };
-use crate::lexer::{Token, TokenType};
-use crate::symbol_table::{Function};
+use crate::lexer::{Span, Token, TokenType};
+use crate::symbol_table::Function;
+use crate::error::{ParserError, ParserErrorType, render_error};
 
 // TokenType and if it should be consumed or not
 // TODO: add EOF to sync sets?
@@ -49,68 +49,6 @@ enum Precedence {
     CALL = 7,
 }
 
-#[derive(Debug)]
-enum ParserErrorType {
-    Expected(TokenType),
-    ExpectedExpr,
-    ExpectedIdent,
-    ExpectedDecl,
-    ExpectedVarDecl,
-    ExpectedType,
-    ExpectedFor,
-    ExpectedArrayDim,
-    ExpectedTypeExpr,
-}
-
-#[derive(Debug)]
-struct ParserError {
-    error_type: ParserErrorType,
-    tok: Token,
-}
-
-impl ParserError {
-    fn message(&self) -> String {
-        let got = self.tok.token_type.describe();
-        match &self.error_type {
-            ParserErrorType::Expected(t) => format!("expected {}, got {got}", t.describe()),
-            ParserErrorType::ExpectedExpr => format!("expected expression, got {got}"),
-            ParserErrorType::ExpectedIdent => format!("expected identifier, got {got}"),
-            ParserErrorType::ExpectedDecl => format!("expected 'fn' or 'var', got {got}"),
-            ParserErrorType::ExpectedVarDecl => format!("expected ';' or '=', got {got}"),
-            ParserErrorType::ExpectedType => format!("expected a type name, got {got}"),
-            ParserErrorType::ExpectedFor => format!("expected ';' or '{{', got {got}"),
-            ParserErrorType::ExpectedArrayDim => format!("expected array dimension, got {got}"),
-            ParserErrorType::ExpectedTypeExpr => format!("expected type expression, got {got}"),
-        }
-    }
-
-    fn render(&self, lines: &[&str]) -> String {
-        let tok = &self.tok;
-        let line = lines.get(tok.line as usize - 1).copied().unwrap_or("");
-        let mut out = String::new();
-        let pad: String = line
-            .chars()
-            .take(tok.start_col as usize - 1)
-            .map(|c| if c == '\t' { '\t' } else { ' ' })
-            .collect();
-        let carets = "^".repeat((tok.end_col - tok.start_col).max(1) as usize);
-
-        let line_num = tok.line.to_string();
-        let gutter = " ".repeat(line_num.len());
-        writeln!(out, "error: {}", self.message()).unwrap();
-        writeln!(
-            out,
-            "{gutter}--> {}:{}:{}",
-            tok.file_path, tok.line, tok.start_col
-        )
-        .unwrap();
-        writeln!(out, "{gutter} |").unwrap();
-        writeln!(out, "{line_num} | {line}").unwrap();
-        writeln!(out, "{gutter} | {pad}{carets}").unwrap();
-        out
-    }
-}
-
 pub struct Parser {
     tokens: Vec<Token>,
     curr_token: Token,
@@ -142,16 +80,22 @@ impl Parser {
             tokens,
             curr_token: Token {
                 token_type: TokenType::UNKNOWN,
-                line: 0,
-                start_col: 0,
-                end_col: 0,
+                span: Span {
+                    start_line: 0,
+                    end_line: 0,
+                    start_col: 0,
+                    end_col: 0,
+                },
                 file_path: Rc::new("".to_string()),
             },
             peek_token: Token {
                 token_type: TokenType::UNKNOWN,
-                line: 0,
-                start_col: 0,
-                end_col: 0,
+                span: Span {
+                    start_line: 0,
+                    end_line: 0,
+                    start_col: 0,
+                    end_col: 0,
+                },
                 file_path: Rc::new("".to_string()),
             },
             next_index: 0,
@@ -165,10 +109,22 @@ impl Parser {
         parser
     }
 
-    pub fn print_errors(&self, source_lines: &[&str]) {
+    pub fn has_errors(&self) -> bool {
+        !self.errors.is_empty()
+    }
+
+    pub fn report_errors(&self, source_lines: &[&str]) {
         for err in self.errors.iter() {
-            debug!("{}", err.render(source_lines));
+            error!("{}", render_error(err, &err.tok.span, &err.tok.file_path, source_lines));
         }
+    }
+
+    fn push_error(&mut self, err: ParserError) {
+        let at_eof = |e: &ParserError| e.tok.token_type == TokenType::EOF;
+        if at_eof(&err) && self.errors.last().is_some_and(at_eof) {
+            return;
+        }
+        self.errors.push(err);
     }
 
     fn make_error(&mut self, error_type: ParserErrorType) -> ParserError {
@@ -197,9 +153,6 @@ impl Parser {
             debug!("panicking over {}", self.curr_token);
             self.advance();
         }
-        if self.curr_token.token_type == TokenType::EOF {
-            panic!("failed to recover during parsing! Your code is really messed up!");
-        }
     }
 
     fn advance(&mut self) {
@@ -208,9 +161,12 @@ impl Parser {
             Some(token) => token.clone(),
             None => Token {
                 token_type: TokenType::EOF,
-                line: u64::MAX,
-                start_col: u64::MAX,
-                end_col: u64::MAX,
+                span: Span {
+                    start_line: u64::MAX,
+                    end_line: u64::MAX,
+                    start_col: u64::MAX,
+                    end_col: u64::MAX,
+                },
                 file_path: Rc::new("".to_string()),
             },
         };
@@ -232,7 +188,7 @@ impl Parser {
             match self.parse_decl() {
                 Ok(decl) => decls.push(decl),
                 Err(parser_error) => {
-                    self.errors.push(parser_error);
+                    self.push_error(parser_error);
                     self.try_recover(SYNC_SETS.get("declaration").unwrap().to_vec());
                 }
             }
@@ -255,6 +211,7 @@ impl Parser {
     fn parse_fn_decl(&mut self) -> Result<Declaration, ParserError> {
         self.consume(TokenType::FN)?;
 
+        let name_span = self.curr_token.span;
         let name = match &self.curr_token.token_type {
             TokenType::IDENTIFIER(ident) => ident.clone(),
             _ => return Err(self.make_error(ParserErrorType::ExpectedIdent)),
@@ -274,39 +231,48 @@ impl Parser {
         Ok(Declaration::FUNCTION(FunctionDecl {
             f: Rc::new(f),
             block_stmt: block,
+            name_span,
         }))
     }
 
     fn parse_var_decl(&mut self) -> Result<Declaration, ParserError> {
         self.consume(TokenType::VAR)?;
 
+        let name_span = self.curr_token.span;
         let name = match &self.curr_token.token_type {
             TokenType::IDENTIFIER(ident) => ident.clone(),
             _ => return Err(self.make_error(ParserErrorType::ExpectedIdent)),
         };
         self.advance();
-        let type_expr = self.parse_type_expr()?;
+        let expr = self.parse_type_expr()?;
+        let type_span = expr.span;
+        let type_expr = match expr.kind {
+            ExprKind::TYPE(t) => t,
+            _ => return Err(self.make_error(ParserErrorType::ExpectedTypeExpr))
+        };
 
         let var = match self.curr_token.token_type {
             TokenType::ASSIGN => {
                 self.consume(TokenType::ASSIGN)?;
                 let value = Some(self.parse_expr(Precedence::NONE)?);
-              
+
                 Declaration::VAR(VarDecl {
                     name,
                     type_expr,
                     var: None,
                     value,
+                    name_span,
+                    type_span,
                 })
             }
-            TokenType::SEMICOLON => {
-                Declaration::VAR(VarDecl {
-                    name,
-                    type_expr,
-                    value: None,
-                    var: None,
-                })
-           }
+            TokenType::SEMICOLON => Declaration::VAR(VarDecl {
+                name,
+                type_expr,
+                value: None,
+                var: None,
+                name_span,
+                type_span,
+            }),
             _ => return Err(self.make_error(ParserErrorType::ExpectedVarDecl)),
         };
 
@@ -319,9 +285,10 @@ impl Parser {
         Ok(decl)
     }
 
-    fn parse_type_expr(&mut self) -> Result<TypeExpr, ParserError> {
+    fn parse_type_expr(&mut self) -> Result<Expr, ParserError> {
         match &self.curr_token.token_type {
             TokenType::LBRACKET => {
+                let span = self.curr_token.span;
                 self.advance();
                 let dim = match self.curr_token.token_type {
                     TokenType::NUMBER(n) => n,
@@ -330,30 +297,49 @@ impl Parser {
                 self.advance();
                 self.consume(TokenType::RBRACKET)?;
                 let elem = self.parse_type_expr()?;
-                Ok(TypeExpr::Array(dim, Box::new(elem)))
-            },
+                let span = span.to(elem.span);
+                match elem.kind {
+                    ExprKind::TYPE(type_expr) => Ok(Expr {
+                        kind: ExprKind::TYPE(TypeExpr::Array(dim, Box::new(type_expr))),
+                        span,
+                    }),
+                    _ => return Err(self.make_error(ParserErrorType::ExpectedTypeExpr)),
+                }
+            }
             TokenType::ASTERISK => {
+                let span = self.curr_token.span;
                 self.advance();
                 let elem = self.parse_type_expr()?;
-                Ok(TypeExpr::Pointer(Box::new(elem)))
-            },
+                let span = span.to(elem.span);
+                match elem.kind {
+                    ExprKind::TYPE(type_expr) => Ok(Expr {
+                        kind: ExprKind::TYPE(TypeExpr::Pointer(Box::new(type_expr))),
+                        span,
+                    }),
+                    _ => return Err(self.make_error(ParserErrorType::ExpectedTypeExpr)),
+                }
+            }
             TokenType::IDENTIFIER(ident) => {
+                let span = self.curr_token.span;
                 let name = ident.clone();
                 self.advance();
-                Ok(TypeExpr::Named(name))}
-
+                Ok(Expr {
+                    kind: ExprKind::TYPE(TypeExpr::Named(name)),
+                    span,
+                })
+            }
             _ => Err(self.make_error(ParserErrorType::ExpectedTypeExpr)),
         }
-            }
+    }
 
     fn parse_block_statement(&mut self) -> Result<Stmt, ParserError> {
         self.consume(TokenType::LBRACE)?;
         let mut stmts: Vec<Stmt> = Vec::new();
-        while self.curr_token.token_type != TokenType::RBRACE {
+        while self.curr_token.token_type != TokenType::RBRACE && self.curr_token.token_type != TokenType::EOF {
             match self.parse_statement() {
                 Ok(stmt) => stmts.push(stmt),
                 Err(parser_error) => {
-                    self.errors.push(parser_error);
+                    self.push_error(parser_error);
                     self.try_recover(SYNC_SETS.get("statement").unwrap().to_vec());
                 }
             }
@@ -431,7 +417,7 @@ impl Parser {
             TokenType::LBRACE => {
                 let cond = match stmt {
                     Stmt::EXPR(expr) => expr,
-                    _ => panic!("for condition must be an expression"),
+                    _ => return Err(self.make_error(ParserErrorType::ExpectedExpr)),
                 };
                 let block = Box::new(self.parse_block_statement()?);
                 return Ok(Stmt::FOR(For {
@@ -462,22 +448,38 @@ impl Parser {
         let mut left = match &self.curr_token.token_type {
             TokenType::IDENTIFIER(ident) => {
                 let lexeme = ident.clone();
+                let span = self.curr_token.span;
                 self.advance();
 
-                Expr::IDENT(Ident { lexeme, sym: None })
+                Expr {
+                    kind: ExprKind::IDENT(Ident { lexeme, sym: None }),
+                    span,
+                }
             }
             TokenType::NUMBER(x) => {
                 let x = *x;
+                let span = self.curr_token.span;
                 self.advance();
-                Expr::CONSTANT(x)
+                Expr {
+                    kind: ExprKind::CONSTANT(x),
+                    span,
+                }
             }
             TokenType::TRUE => {
+                let span = self.curr_token.span;
                 self.advance();
-                Expr::BOOL(true)
+                Expr {
+                    kind: ExprKind::BOOL(true),
+                    span,
+                }
             }
             TokenType::FALSE => {
+                let span = self.curr_token.span;
                 self.advance();
-                Expr::BOOL(false)
+                Expr {
+                    kind: ExprKind::BOOL(false),
+                    span,
+                }
             }
             TokenType::DASH
             | TokenType::TILDE
@@ -485,10 +487,14 @@ impl Parser {
             | TokenType::ASTERISK
             | TokenType::AMPERSAND => {
                 let op = self.curr_token.clone();
+                let span = self.curr_token.span;
                 self.advance();
                 let operand = Box::new(self.parse_expr(Precedence::PREFIX)?);
 
-                Expr::PREFIX(Prefix { op, operand })
+                Expr {
+                    kind: ExprKind::PREFIX(Prefix { op, operand }),
+                    span,
+                }
             }
             _ => return Err(self.make_error(ParserErrorType::ExpectedExpr)),
         };
@@ -517,26 +523,33 @@ impl Parser {
                 let op = self.curr_token.clone();
                 self.advance();
                 let right = self.parse_expr(get_infix_precedence(&op))?;
-
-                Ok(Expr::INFIX(Infix {
-                    op,
-                    left: Box::new(left),
-                    right: Box::new(right),
-                }))
+                let span = left.span.to(right.span);
+                Ok(Expr {
+                    kind: ExprKind::INFIX(Infix {
+                        op,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    }),
+                    span,
+                })
             }
             TokenType::LPAREN => {
-                let name = match left {
-                    Expr::IDENT(ident) => ident.lexeme.clone(),
-                    _ => panic!("Expected ident for function call, got {}", left),
+                let name = match &left.kind {
+                    ExprKind::IDENT(ident) => ident.lexeme.clone(),
+                    _ => return Err(self.make_error(ParserErrorType::ExpectedIdent)),
                 };
                 self.consume(TokenType::LPAREN)?;
                 // parse expr_list here
+                // Needs to happen while parser it pointing at RPAREN token.
+                let span = left.span.to(self.curr_token.span);
                 self.consume(TokenType::RPAREN)?;
-
-                Ok(Expr::CALL(Call {
-                    func: name,
-                    args: Vec::new(),
-                }))
+                Ok(Expr {
+                    kind: ExprKind::CALL(Call {
+                        func: name,
+                        args: Vec::new(),
+                    }),
+                    span,
+                })
             }
             _ => return Err(self.make_error(ParserErrorType::ExpectedExpr)),
         }

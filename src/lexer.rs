@@ -1,7 +1,7 @@
 use std::iter;
 use std::iter::Peekable;
-use std::vec;
 use std::rc::Rc;
+use std::vec;
 
 #[derive(Debug, Clone, Eq, PartialEq, strum_macros::AsRefStr)]
 pub enum TokenType {
@@ -124,8 +124,24 @@ impl std::fmt::Display for TokenType {
     }
 }
 
+// This struct tracks where in the source code 
+// a token/ast node is for debugging purposes.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Span {
+    pub start_line: u64,
+    pub end_line: u64,
+    pub start_col: u64,
+    pub end_col: u64,
+}
+
+impl Span {
+    pub fn to(self, end: Span) -> Span {
+        Span { end_line: end.end_line, end_col: end.end_col, ..self }
+    }
+}
+
 impl TokenType {
-    pub fn describe(&self) -> &str {
+    pub fn literal(&self) -> &str {
         self.as_ref()
     }
 }
@@ -133,15 +149,17 @@ impl TokenType {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Token {
     pub token_type: TokenType,
-    pub line: u64,
-    pub start_col: u64,
-    pub end_col: u64,
+    pub span: Span,
     pub file_path: Rc<String>,
 }
 
 impl std::fmt::Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<{}, {}, {}>", self.token_type, self.line, self.start_col)
+        write!(
+            f,
+            "<{}, {}, {}>",
+            self.token_type, self.span.start_line, self.span.start_col
+        )
     }
 }
 
@@ -167,10 +185,13 @@ impl Lexer {
     fn new_token(&self, token_type: TokenType, lexeme_length: u64) -> Token {
         Token {
             token_type,
-            line: self.line,
-            start_col: self.col - lexeme_length,
-            end_col: self.col,
-            file_path: Rc::clone(&self.file_path)
+            span: Span {
+                start_line: self.line,
+                end_line: self.line,
+                start_col: self.col - lexeme_length,
+                end_col: self.col,
+            },
+            file_path: Rc::clone(&self.file_path),
         }
     }
 
@@ -285,7 +306,10 @@ impl Lexer {
             number.push(n);
             self.col += 1;
         }
-        self.new_token(TokenType::NUMBER(number.parse::<u64>().unwrap()), number.len() as u64)
+        self.new_token(
+            TokenType::NUMBER(number.parse::<u64>().unwrap()),
+            number.len() as u64,
+        )
     }
 
     fn handle_keyword(&self, word: &str) -> Option<Token> {
@@ -350,14 +374,7 @@ impl Lexer {
             }
         }
 
-        tokens.push(Token {
-            token_type: TokenType::EOF,
-            line: u64::MAX,
-            start_col: u64::MAX,
-            end_col: u64::MAX,
-            file_path: Rc::clone(&self.file_path),
-        });
-
+        tokens.push(self.new_token(TokenType::EOF, 0));
         tokens
     }
 }

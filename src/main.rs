@@ -4,13 +4,14 @@ mod lexer;
 mod parser;
 mod resolver;
 mod symbol_table;
+mod error;
 
 use std::fs;
 use std::io::Write;
 
 use clap::Parser as _;
 use env_logger::Builder;
-use log::{LevelFilter, debug, error, info};
+use log::{LevelFilter, debug};
 
 use crate::compiler::Compiler;
 use crate::lexer::Lexer;
@@ -37,12 +38,11 @@ fn main() {
     } else {
         LevelFilter::Warn
     };
+
     Builder::new()
         .filter_level(level)
         .format(|buf, record| writeln!(buf, "{}", record.args()))
         .init();
-
-    // Builder::new().filter_level
 
     debug!("--------------- Source ---------------");
     debug!("{contents}");
@@ -56,12 +56,21 @@ fn main() {
     debug!("------------ Parser Output ------------");
     debug!("{}", ast);
     debug!("------------ Parser Errors ------------");
-    parser.print_errors(&lines);
+    if parser.has_errors() {
+        parser.report_errors(&lines);
+        std::process::exit(1);
+    }
 
     let mut resolver = Resolver::new();
     resolver.resolve(&mut ast);
     debug!("------------ Resolv Output ------------");
     debug!("{}", ast);
+    debug!("------------ Resolv Errors ------------");
+    if resolver.has_errors() {
+        resolver.report_errors(&args.file_path, &lines);
+        std::process::exit(2);
+    }
+
     debug!("------------ Compiler Output ------------");
     let mut compiler = Compiler::new();
     compiler.gen_ssa(&ast);

@@ -1,7 +1,11 @@
 use core::cell::Cell;
 use std::collections::HashMap;
-use std::fmt::{Display, Formatter, Result};
+use std::fmt::{Display, Formatter};
 use std::rc::Rc;
+
+use strum::IntoEnumIterator;
+
+use crate::error::ResolverErrorKind;
 
 pub type FunctionId = u64;
 pub type BlockId = u64;
@@ -87,7 +91,7 @@ impl Type {
 }
 
 impl Display for Type {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Builtin(builtin) => write!(f, "{builtin}"),
             Self::Pointer(elem) => write!(f, "*{elem}"),
@@ -114,13 +118,14 @@ impl SymbolTable {
         }
     }
 
-    pub fn define_variable(&mut self, var: Rc<Variable>) {
+    pub fn define_variable(&mut self, var: Rc<Variable>) -> Result<(), ResolverErrorKind> {
         match self.table.get(&var.name) {
-            Some(_) => panic!("Redefinition of symbol {}", var.name),
+            Some(_) => return Err(ResolverErrorKind::VariableRedefinition),
             None => self
                 .table
                 .insert(String::from(&var.name), Symbol::VARIABLE(var)),
         };
+        Ok(())
     }
 
     pub fn get_variable(&self, ident: &str) -> Option<Rc<Variable>> {
@@ -174,7 +179,7 @@ impl SymbolTable {
 }
 
 impl Display for SymbolTable {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "SymbolTable:\n").unwrap();
         for key in self.table.keys() {
             match &self.table[key] {

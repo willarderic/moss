@@ -1,44 +1,18 @@
+use log::error;
 use std::rc::Rc;
-
-use crate::ast::*;
-use crate::symbol_table::{BuiltInTypes, Symbol, SymbolTable, Type, Variable};
-
 use std::str::FromStr;
+
 use strum::IntoEnumIterator;
 
-fn is_numeric_type(type_name: &str) -> bool {
-    let builtin_type = match BuiltInTypes::from_str(type_name) {
-        Ok(t) => t,
-        Err(_) => return false,
-    };
-    match builtin_type {
-        BuiltInTypes::U8
-        | BuiltInTypes::I8
-        | BuiltInTypes::Char
-        | BuiltInTypes::U16
-        | BuiltInTypes::I16
-        | BuiltInTypes::U32
-        | BuiltInTypes::I32
-        | BuiltInTypes::U64
-        | BuiltInTypes::I64 => true,
-        _ => false,
-    }
-}
-
-fn is_bool_type(type_name: &str) -> bool {
-    let builtin_type = match BuiltInTypes::from_str(type_name) {
-        Ok(t) => t,
-        Err(_) => return false,
-    };
-    match builtin_type {
-        BuiltInTypes::Bool => true,
-        _ => false,
-    }
-}
+use crate::ast::*;
+use crate::error::{ResolverError, ResolverErrorKind, render_error};
+use crate::lexer::{Span, TokenType};
+use crate::symbol_table::{BuiltInTypes, Symbol, SymbolTable, Type, Variable};
 
 pub struct Resolver {
     next_sym_id: u64,
     scopes: Vec<SymbolTable>,
+    errors: Vec<ResolverError>,
 }
 
 impl Resolver {
@@ -46,6 +20,17 @@ impl Resolver {
         Self {
             next_sym_id: 0,
             scopes: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    pub fn has_errors(&self) -> bool {
+        !self.errors.is_empty()
+    }
+
+    pub fn report_errors(&self, file_path: &str, lines: &[&str]) {
+        for err in self.errors.iter() {
+            error!("{}", render_error(err, &err.span, file_path, lines));
         }
     }
 
@@ -92,28 +77,49 @@ impl Resolver {
 
     fn forward_declare(&mut self, ast: &mut Node) {
         if let Node::Program(decls) = ast {
-            decls.iter_mut().for_each(|decl| match decl {
-                Declaration::FUNCTION(fn_decl) => {
-                    let f = fn_decl.f.clone();
-                    f.id.set(Some(self.next_id()));
-                    self.scope().define_function(f);
-                }
-                Declaration::VAR(var_decl) => {
-                    if let Some(value) = var_decl.value.as_mut() {
-                        self.resolve_expr(value);
+            for decl in decls.iter_mut() {
+                match decl {
+                    Declaration::FUNCTION(fn_decl) => {
+                        let f = fn_decl.f.clone();
+                        f.id.set(Some(self.next_id()));
+                        self.scope().define_function(f);
                     }
-                    let var_type = self.resolve_type_expr(&var_decl.type_expr);
-                    let var = Rc::new(Variable {
-                        id: self.next_id(),
-                        name: var_decl.name.clone(),
-                        global: true,
-                        var_type,
-                    });
-                    self.scope().define_variable(Rc::clone(&var));
-                    var_decl.var = Some(var);
+                    Declaration::VAR(var_decl) => {
+                        if let Some(value) = var_decl.value.as_mut() {
+                            self.resolve_expr(value);
+                        }
+                        let var_type = match self.resolve_type_expr(&var_decl.type_expr) {
+                            Ok(t) => t,
+                            Err(kind) => {
+                                // if there is an error resolving the type, then record it
+                                // here, skip defining the variable, and continue resolving
+                                // everything else.
+                                self.errors.push(ResolverError {
+                                    kind,
+                                    span: var_decl.type_span,
+                                });
+                                continue;
+                            }
+                        };
+
+                        let var = Rc::new(Variable {
+                            id: self.next_id(),
+                            name: var_decl.name.clone(),
+                            global: true,
+                            var_type,
+                        });
+                        match self.scope().define_variable(Rc::clone(&var)) {
+                            Ok(_) => (),
+                            Err(kind) => self.errors.push(ResolverError {
+                                kind,
+                                span: var_decl.name_span,
+                            }),
+                        };
+                        var_decl.var = Some(var);
+                    }
+                    _ => (),
                 }
-                _ => (),
-            })
+            }
         }
     }
 
@@ -136,19 +142,19 @@ impl Resolver {
         }
     }
 
-    fn resolve_type_expr(&mut self, type_expr: &TypeExpr) -> Rc<Type> {
+    fn resolve_type_expr(&mut self, type_expr: &TypeExpr) -> Result<Rc<Type>, ResolverErrorKind> {
         match type_expr {
             TypeExpr::Named(s) => match self.global_scope().get_type(s) {
-                Some(t) => t,
-                None => panic!("unknown type {}", s),
+                Some(t) => Ok(t),
+                None => Err(ResolverErrorKind::UndefinedType),
             },
             TypeExpr::Pointer(elem) => {
-                let elem_type = self.resolve_type_expr(elem);
-                Rc::new(Type::Pointer(elem_type))
+                let elem_type = self.resolve_type_expr(elem)?;
+                Ok(Rc::new(Type::Pointer(elem_type)))
             }
             TypeExpr::Array(dim, elem) => {
-                let elem_type = self.resolve_type_expr(elem);
-                Rc::new(Type::Array(*dim, elem_type))
+                let elem_type = self.resolve_type_expr(elem)?;
+                Ok(Rc::new(Type::Array(*dim, elem_type)))
             }
         }
     }
@@ -160,14 +166,32 @@ impl Resolver {
                 if let Some(value) = var_decl.value.as_mut() {
                     self.resolve_expr(value);
                 }
-                let var_type = self.resolve_type_expr(&var_decl.type_expr);
+                let var_type = match self.resolve_type_expr(&var_decl.type_expr) {
+                    Ok(t) => t,
+                    Err(kind) => {
+                        // if there is an error resolving the type, then record it
+                        // here, skip defining the variable, and continue resolving
+                        // everything else.
+                        self.errors.push(ResolverError {
+                            kind,
+                            span: var_decl.type_span,
+                        });
+                        return;
+                    }
+                };
                 let var = Rc::new(Variable {
                     id: self.next_id(),
                     name: var_decl.name.clone(),
                     global: false,
                     var_type,
                 });
-                self.scope().define_variable(Rc::clone(&var));
+                match self.scope().define_variable(Rc::clone(&var)) {
+                    Ok(_) => (),
+                    Err(kind) => self.errors.push(ResolverError {
+                        kind,
+                        span: var_decl.name_span,
+                    }),
+                };
                 var_decl.var = Some(var);
             }
             Stmt::FOR(for_stmt) => {
@@ -181,8 +205,6 @@ impl Resolver {
                 }
                 if let Stmt::BLOCK(block) = for_stmt.block.as_mut() {
                     self.resolve_block_stmt_no_scope(block);
-                } else {
-                    panic!("No body for loop!");
                 }
                 self.end_scope();
             }
@@ -216,31 +238,63 @@ impl Resolver {
     }
 
     fn resolve_expr(&mut self, expr: &mut Expr) {
-        match expr {
-            Expr::IDENT(ident) => {
+        match &mut expr.kind {
+            ExprKind::IDENT(ident) => {
                 // Try to resolve the variable. If it exists, assign the id
                 // to the variable that will be used to look it up during SSA
                 // construction
                 let result = self.search_scopes(&ident.lexeme);
                 match result {
                     Some(var) => ident.sym = Some(Symbol::VARIABLE(var.clone())),
-                    None => panic!("undefined variable!!"),
+                    None => self.errors.push(ResolverError {
+                        kind: ResolverErrorKind::UndefinedVariable,
+                        span: expr.span,
+                    }),
                 };
             }
-            Expr::PREFIX(prefix) => self.resolve_expr(&mut prefix.operand),
-            Expr::INFIX(infix) => {
+            ExprKind::PREFIX(prefix) => self.resolve_expr(&mut prefix.operand),
+            ExprKind::INFIX(infix) => {
                 // TODO: if a variable is assigned to something and it is not defined yet,
                 // define it here!
+                if infix.op.token_type == TokenType::ASSIGN {
+                    let is_ident = if !matches!(infix.left.kind, ExprKind::IDENT(_)) {
+                        false
+                    } else {
+                        true
+                    };
+
+                    let is_pointer_deref = if let ExprKind::PREFIX(prefix) = &infix.left.kind {
+                        if prefix.op.token_type != TokenType::ASTERISK
+                            && !matches!(prefix.operand.kind, ExprKind::IDENT(_))
+                        {
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    };
+
+                    if !is_ident && !is_pointer_deref {
+                        self.errors.push(ResolverError {
+                            kind: ResolverErrorKind::BadAssignment,
+                            span: infix.left.span,
+                        });
+                    }
+                }
                 self.resolve_expr(&mut infix.left);
                 self.resolve_expr(&mut infix.right);
             }
-            Expr::CALL(call) => {
+            ExprKind::CALL(call) => {
                 let f = self.scopes.first().unwrap().get_function(&call.func);
                 if let None = f {
-                    panic!("undefined function!!!");
+                    self.errors.push(ResolverError {
+                        kind: ResolverErrorKind::UndefinedFunction,
+                        span: expr.span,
+                    });
                 }
             }
-            Expr::BOOL(_) | Expr::CONSTANT(_) => (),
+            ExprKind::BOOL(_) | ExprKind::CONSTANT(_) => (),
             _ => (),
         }
     }

@@ -42,6 +42,22 @@ enum Op {
     RET,
 }
 
+fn infix_op(token_type: &TokenType) -> Op {
+    match token_type {
+        TokenType::PLUS => Op::ADD,
+        TokenType::DASH => Op::SUB,
+        TokenType::ASTERISK => Op::MULT,
+        TokenType::SLASH => Op::DIV,
+        TokenType::EQ => Op::EQ,
+        TokenType::NEQ => Op::NEQ,
+        TokenType::LT => Op::LT,
+        TokenType::GT => Op::GT,
+        TokenType::LEQ => Op::LEQ,
+        TokenType::GEQ => Op::GEQ,
+        _ => unreachable!("not an infix operator: {token_type}"),
+    }
+}
+
 // fn valid_binop_and_type(op: &Op, type_name: &str) -> bool {
 //     match op {
 //         // arith ops most restrictive operations. Can only be performed on numbers
@@ -65,23 +81,17 @@ pub struct Value {
     op: Op,
     args: Vec<u64>,
     block_id: BlockId,
+    aux_int: Option<u64>,
 }
 
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         let mut s = format!("v{} = {}", self.id, self.op);
-        for (i, v) in self.args.iter().enumerate() {
-            if self.op == Op::CONST {
-                s = format!("{} {}", s, v);
-            } else if self.op == Op::IF {
-                if i == 0 {
-                    s = format!("{} v{}", s, v);
-                } else {
-                    s = format!("{} b{}", s, v);
-                }
-            } else {
-                s = format!("{} v{}", s, v);
-            }
+        if self.op == Op::CONST {
+            s = format!("{} {}", s, self.aux_int.unwrap());
+        }
+        for v in self.args.iter() {
+            s = format!("{} v{}", s, v);
         }
         write!(f, "{}", s)
     }
@@ -239,26 +249,29 @@ impl Compiler {
         next
     }
 
-    fn new_value(&mut self, bbid: BlockId, op: Op, args: Vec<ValueId>) -> Rc<RefCell<Value>> {
+    fn new_value(&mut self, bbid: BlockId, op: Op, args: Vec<ValueId>) -> ValueId {
+        let id = self.next_vid();
         let value = Rc::new(RefCell::new(Value {
-            id: self.next_vid(),
+            id,
             op,
             args,
             block_id: bbid,
+            aux_int: None,
         }));
-        let fid = self.current_function().id;
-        let bb = self
-            .fns
-            .get_mut(&fid)
-            .unwrap()
-            .blocks
+        let func = self.current_function();
+        func.blocks
             .get_mut(&bbid)
-            .unwrap();
-        bb.code.push(Rc::clone(&value));
-        self.current_function()
-            .values
-            .insert(value.borrow().id, Rc::clone(&value));
-        value
+            .unwrap()
+            .code
+            .push(Rc::clone(&value));
+        func.values.insert(id, value);
+        id
+    }
+
+    fn new_const(&mut self, bbid: BlockId, c: u64) -> ValueId {
+        let id = self.new_value(bbid, Op::CONST, Vec::new());
+        self.current_function().values[&id].borrow_mut().aux_int = Some(c);
+        id
     }
 
     fn connect(&mut self, from: BlockId, to: BlockId) {
@@ -354,13 +367,13 @@ impl Compiler {
             .unwrap_or_else(|| panic!("block {} doesn't exist!", bbid));
 
         if !block.sealed {
-            value_id = self.new_value(bbid, Op::PHI, Vec::new()).borrow().id;
+            value_id = self.new_value(bbid, Op::PHI, Vec::new());
             self.incomplete_phis.insert((bbid, var_id), value_id);
         } else if block.preds.len() == 1 {
             let pred = block.preds[0];
             value_id = self.read_variable(var_id, pred);
         } else {
-            value_id = self.new_value(bbid, Op::PHI, Vec::new()).borrow().id;
+            value_id = self.new_value(bbid, Op::PHI, Vec::new());
             self.write_variable(var_id, bbid, value_id);
             value_id = self.add_phi_operands(var_id, value_id);
         }
@@ -449,8 +462,12 @@ impl Compiler {
 
                 // Need this id for the loop context passed into gen_stmt. Grab latch's id here if
                 // a latch block will exist.
-                let target_id = if for_stmt.post.is_some() { self.next_bbid() } else { entry_id };
-                
+                let target_id = if for_stmt.post.is_some() {
+                    self.next_bbid()
+                } else {
+                    entry_id
+                };
+
                 let final_body_id = self.gen_stmt(&for_stmt.block, body_id);
 
                 // Connect entry to body
@@ -464,23 +481,23 @@ impl Compiler {
                     // Value here is not important to remember since we just jump to
                     // entry unconditionally.
                     let _ = self.gen_expr(&post, latch_id);
-                    self.new_value(latch_id, Op::GOTO, Vec::new()); 
+                    self.new_value(latch_id, Op::GOTO, Vec::new());
                     // body -> latch
                     self.connect(final_body_id, latch_id);
                     // latch -> body
                     self.connect(latch_id, entry_id);
                     self.seal_block(latch_id);
                 } else {
-                    // If no post condition, just return to the 
+                    // If no post condition, just return to the
                     // entry block
-                    self.connect(final_body_id, entry_id); 
+                    self.connect(final_body_id, entry_id);
                 }
 
                 // Do the connection after the loop body connection
                 self.connect(entry_id, exit_id);
                 self.seal_block(entry_id);
 
-                exit_id 
+                exit_id
             }
             Stmt::IF(if_stmt) => {
                 // Generate the expression for the condition
@@ -501,7 +518,8 @@ impl Compiler {
                 self.current_function().blocks.insert(end.id, end);
 
                 // The Op that does the jump
-                let if_val = self.new_value(bbid, Op::IF, vec![expr_id, con_id]);
+                // Its targets are the block's successors: succs[0] if true, succs[1] if false
+                self.new_value(bbid, Op::IF, vec![expr_id]);
 
                 // Generate the code for the consequent block, the final block in the
                 // block statement may not be the one we started with, capture it from the return
@@ -528,13 +546,9 @@ impl Compiler {
 
                     // Insert the alternate and seal
                     self.seal_block(alt_id);
-                    // Add the alternate block as target for jump
-                    if_val.borrow_mut().args.push(alt_id);
                 } else {
                     // current block -> end
                     self.connect(bbid, end_id);
-                    // Add End block as target for jump
-                    if_val.borrow_mut().args.push(end_id);
                 }
                 // Seal end because the predecessors have been created
                 self.seal_block(end_id);
@@ -554,7 +568,7 @@ impl Compiler {
             Stmt::VAR(var_decl) => {
                 let expr_id = match &var_decl.value {
                     Some(expr) => self.gen_expr(expr, bbid),
-                    None => self.new_value(bbid, Op::CONST, vec![0]).borrow().id,
+                    None => self.new_const(bbid, 0),
                 };
                 self.write_variable(var_decl.var.as_ref().unwrap().id, bbid, expr_id);
                 bbid
@@ -571,111 +585,46 @@ impl Compiler {
     }
 
     pub fn gen_expr(&mut self, expr: &Expr, bbid: BlockId) -> ValueId {
-        match expr {
-            Expr::IDENT(ident) => match &ident.sym {
+        match &expr.kind {
+            ExprKind::IDENT(ident) => match &ident.sym {
                 Some(x) => match x {
                     Symbol::VARIABLE(var) => self.read_variable(var.id, bbid),
                     _ => panic!("symbol is not variable!"),
                 },
                 None => panic!("No symbol found!"),
             },
-            Expr::PREFIX(prefix) => {
+            ExprKind::PREFIX(prefix) => {
                 let expr_id = self.gen_expr(&prefix.operand, bbid);
                 match prefix.op.token_type {
-                    TokenType::DASH => self.new_value(bbid, Op::NEG, vec![expr_id]).borrow().id,
+                    TokenType::DASH => self.new_value(bbid, Op::NEG, vec![expr_id]),
                     TokenType::ASTERISK => panic!("Dereferencing not implemented yet!"),
                     TokenType::AMPERSAND => panic!("Referencing not implemented yet!"),
                     _ => panic!("Not a valid prefix operator!"),
                 }
             }
-            Expr::INFIX(infix) => {
+            ExprKind::INFIX(infix) if infix.op.token_type == TokenType::ASSIGN => {
+                // Don't need to read the left expression because we
+                // currently only allow it to be an identifier. We also
+                // don't want to read the value, just write to it
+                let ExprKind::IDENT(Ident {
+                    sym: Some(Symbol::VARIABLE(var)),
+                    ..
+                }) = &infix.left.kind
+                else {
+                    unreachable!("resolver checks assignment targets");
+                };
                 let right_id = self.gen_expr(&infix.right, bbid);
-                match infix.op.token_type {
-                    TokenType::PLUS => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::ADD, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::DASH => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::SUB, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::SLASH => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::DIV, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::ASTERISK => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::MULT, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::ASSIGN => {
-                        // Don't need to read the left expression because we
-                        // currently only allow it to be an identifier. We also
-                        // don't want to read the value, just write to it
-                        if let Expr::IDENT(ident) = infix.left.as_ref() {
-                            if let Some(Symbol::VARIABLE(var)) = &ident.sym {
-                                self.write_variable(var.id, bbid, right_id);
-                            } else {
-                                panic!("Assignment target is not a variable!");
-                            }
-                        } else {
-                            panic!("Expected a identifier for assignment!");
-                        }
-                        right_id
-                    }
-                    TokenType::EQ => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::EQ, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::NEQ => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::NEQ, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::LT => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::LT, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::GT => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::GT, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::GEQ => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::GEQ, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    TokenType::LEQ => {
-                        let left_id = self.gen_expr(&infix.left, bbid);
-                        self.new_value(bbid, Op::LEQ, vec![left_id, right_id])
-                            .borrow()
-                            .id
-                    }
-                    _ => panic!("Not a valid infix operator!"),
-                }
+                self.write_variable(var.id, bbid, right_id);
+                right_id
             }
-            Expr::CALL(_call) => panic!("Call not impemented yet!"),
-            Expr::BOOL(b) => {
-                self.new_value(bbid, Op::CONST, vec![if *b { 1u64 } else { 0u64 }])
-                    .borrow()
-                    .id
+            ExprKind::INFIX(infix) => {
+                let left_id = self.gen_expr(&infix.left, bbid);
+                let right_id = self.gen_expr(&infix.right, bbid);
+                self.new_value(bbid, infix_op(&infix.op.token_type), vec![left_id, right_id])
             }
-            Expr::CONSTANT(c) => self.new_value(bbid, Op::CONST, vec![*c]).borrow().id,
+            ExprKind::CALL(_call) => panic!("Call not impemented yet!"),
+            ExprKind::BOOL(b) => self.new_const(bbid, if *b { 1u64 } else { 0u64 }),
+            ExprKind::CONSTANT(c) => self.new_const(bbid, *c),
             _ => panic!("Error during parsing, cannot compile this expression!"),
         }
     }

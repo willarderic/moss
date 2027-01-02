@@ -1,7 +1,7 @@
 use std::fmt::{Display, Formatter, Result};
 use std::rc::Rc;
 
-use crate::lexer::Token;
+use crate::lexer::{Token, Span};
 use crate::symbol_table::{Symbol, Variable, Function, Type};
 
 const INDENT: &str = "  ";
@@ -111,6 +111,7 @@ impl Display for Node {
 pub struct FunctionDecl {
     pub f: Rc<Function>,
     pub block_stmt: Stmt,
+    pub name_span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +125,8 @@ pub struct VarDecl {
     pub type_expr: TypeExpr,
     pub value: Option<Expr>,
     pub var: Option<Rc<Variable>>,
+    pub name_span: Span,
+    pub type_span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -296,7 +299,7 @@ impl Display for TypeExpr {
 }
 
 #[derive(Clone, Debug)]
-pub enum Expr {
+pub enum ExprKind {
     IDENT(Ident),
     CONSTANT(u64),
     BOOL(bool),
@@ -307,10 +310,16 @@ pub enum Expr {
     ERROR,
 }
 
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
 impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        match self {
-            Self::IDENT(ident) => {
+        match &self.kind {
+            ExprKind::IDENT(ident) => {
                 write!(f, "Ident({}", ident.lexeme)?;
                 if let Some(sym) = &ident.sym {
                     write!(f, " -> ")?;
@@ -318,11 +327,11 @@ impl Display for Expr {
                 }
                 write!(f, ")")
             }
-            Self::CONSTANT(num) => write!(f, "{}", num),
-            Self::BOOL(b) => write!(f, "{}", b),
-            Self::PREFIX(prefix) => write!(f, "PrefixExpr({}, {})", prefix.op, prefix.operand),
-            Self::INFIX(infix) => write!(f, "InfixExpr({}, {}, {})", infix.op, infix.left, infix.right),
-            Self::CALL(call) => {
+            ExprKind::CONSTANT(num) => write!(f, "{}", num),
+            ExprKind::BOOL(b) => write!(f, "{}", b),
+            ExprKind::PREFIX(prefix) => write!(f, "PrefixExpr({}, {})", prefix.op, prefix.operand),
+            ExprKind::INFIX(infix) => write!(f, "InfixExpr({}, {}, {})", infix.op, infix.left, infix.right),
+            ExprKind::CALL(call) => {
                 write!(f, "CALL {}(", call.func).unwrap();
                 call.args
                     .iter()
@@ -331,8 +340,8 @@ impl Display for Expr {
 
                 Ok(())
             }
-            Self::TYPE(type_expr) => write!(f, "TypeExpr({})", type_expr),
-            Self::ERROR => write!(f, "EMPTY")
+            ExprKind::TYPE(type_expr) => write!(f, "TypeExpr({})", type_expr),
+            ExprKind::ERROR => write!(f, "EMPTY")
         }
     }
 }
